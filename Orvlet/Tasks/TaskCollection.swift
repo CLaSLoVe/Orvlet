@@ -39,7 +39,9 @@ extension AppModel {
         onResize?(windowSize)
         onShow?()
     }
-    func finishAmbientRequest() {
+    @discardableResult
+    func finishAmbientRequest() -> WorkGoal.Status {
+        let completion = currentRun.completion
         if let request = activeRequest {
             Diagnostics.record(
                 "request_finished",
@@ -50,37 +52,32 @@ extension AppModel {
                 ])
         }
         if let owner = activeRequest?.owner, taskActionJobs[owner.id] == nil {
-            let outcome: TaskActivity =
-                Task.isCancelled
-                ? .stopped
-                : agent.replyKind == .needsInput
-                    ? .needsInput : taskFailed || agent.replyKind == .failure ? .failed : .succeeded
-            if agent.replyKind != .authorization && activeRequest?.presentationFailure == nil {
-                recordTaskOutcome(owner.id, outcome)
+            if let activity = completion.activity, activeRequest?.presentationFailure == nil {
+                recordTaskOutcome(owner.id, activity)
             }
-            if owner.kind == .workspace, let i = sideTasks.firstIndex(where: { $0.id == owner.id }),
-                sideTasks[i].status == "Working…"
-            {
-                sideTasks[i].status =
-                    agent.replyKind == .authorization
-                    ? "Waiting for model" : outcome == .succeeded ? "Ready" : outcome.label
+            if let i = sideTasks.firstIndex(where: { $0.id == owner.id }) {
+                if owner.kind == .workspace && sideTasks[i].status == "Working…" {
+                    sideTasks[i].status = completion.goal == .completed ? "Ready"
+                        : completion.activity?.label ?? completion.draftStatus
+                } else if owner.kind == .result && completion.goal == .stopped {
+                    sideTasks[i].status = completion.draftStatus
+                }
             }
         }
-        if !taskFailed, agent.replyKind == .information, let id = activeRequest?.owner?.id ?? requestCardID {
+        if completion.goal == .completed, agent.replyKind == .information, let id = activeRequest?.owner?.id ?? requestCardID {
             // The conversation and its receipt already carry this answer.
             sideTasks.removeAll { $0.id == id && $0.kind == .result }
             if ambientRequestID == id { ambientRequestID = nil }
         }
         if let id = requestCardID, let i = sideTasks.firstIndex(where: { $0.id == id }) {
-            sideTasks[i].status =
-                agent.replyKind == .needsInput ? "Waiting for reply" : taskFailed ? "Needs attention" : "Done"
-            if !taskFailed && (agent.replyKind == .success || agent.replyKind == .information) && sideTasks[i].terminalLabel == nil {
+            sideTasks[i].status = completion.draftStatus
+            if completion.goal == .completed && sideTasks[i].terminalLabel == nil {
                 sideTasks[i].terminalLabel = sideTasks[i].title + ", done"
                 sideTasks[i].expires = Date().addingTimeInterval(10)
             }
             if ambientRequestID == id { ambientRequestID = nil }
         }
-        if !taskFailed, agent.replyKind == .success, let id = activeRequest?.owner?.id,
+        if completion.goal == .completed, agent.replyKind == .success, let id = activeRequest?.owner?.id,
             let task = sideTasks.first(where: { $0.id == id }), task.terminalLabel == nil,
             task.kind == .web || task.kind == .workspace
         {
@@ -92,6 +89,7 @@ extension AppModel {
         activeRequest = nil
         persistSideTasks()
         reconcileTasks()
+        return completion.goal
     }
     func failAmbientRequest(_ message: String) {
         guard activeRequest?.presentationFailure == nil else { return }
@@ -108,17 +106,14 @@ extension AppModel {
             }
         }
     }
-    func isPreparingTask(_ task: SideTask) -> Bool {
-        task.id == requestCardID || (busy && task.id == requestTaskID)
-            || (busy && task.id == requestPageID && !task.isMediaTask)
-    }
-    var preparationLabel: String {
-        switch activity {
-        case "Reading page…": return "Reading…"
-        case "Opening page…": return "Opening…"
-        case "Building controls…": return "Preparing view…"
-        case "Stopping…": return "Stopping…"
-        default: return "Preparing…"
+    func preparingRun(for task: SideTask) -> RequestRun? {
+        let runs = commandRuns.isEmpty ? [currentRun] : commandRuns
+        return runs.first { run in
+            guard let request = run.context else { return false }
+            if request.placeholderID == task.id { return true }
+            guard busy else { return false }
+            if let owner = request.owner, owner.id == task.id, owner.kind != .web { return true }
+            return request.pageID == task.id && !task.isMediaTask
         }
     }
     var listedTasks: [SideTask] { sideTasks.filter { work.view($0.id)?.closed != true } }
@@ -274,7 +269,7 @@ extension AppModel {
     }
     @discardableResult
     func selectTask(_ id: UUID, expanded: Bool = false, preferSource: Bool? = nil) -> Bool {
-        if id == requestCardID {
+        if (runOwning(id) ?? currentRun).context?.placeholderID == id {
             openTaskConversation(id)
             return true
         }
@@ -363,6 +358,16 @@ extension AppModel {
         for entry in listedTasks where entry.kind == .timer { closeTask(entry.id) }
         refreshTaskClock()
     }
+    func mediaStatus(for task: SideTask, observation: [String: Any], sourceAccessIssue: String?) -> String {
+        if sourceAccessIssue != nil { return "Access needed" }
+        if task.playing { return "Playing" }
+        if !task.hasMedia {
+            let error = observation["mediaError"] as? String ?? ""
+            if !error.isEmpty || musicErrors[task.id] != nil { return "Open page to continue" }
+            return "Loading…"
+        }
+        return "Paused"
+    }
     func upsertWebTask(_ plan: SurfacePlan? = nil, activate: Bool = false) {
         guard !webURL.isEmpty else { return }
         let id = browser.id
@@ -411,7 +416,7 @@ extension AppModel {
         }
         card.status =
             card.isMediaTask
-            ? (browser.sourceAccessIssue != nil ? "Access needed" : hasMedia ? (isPlaying ? "Playing" : "Paused") : "Loading…") : (URL(string: webURL)?.host ?? "Ready")
+            ? mediaStatus(for: card, observation: browser.lastState, sourceAccessIssue: browser.sourceAccessIssue) : (URL(string: webURL)?.host ?? "Ready")
         if activate { card.hidden = false }
         if let index { sideTasks[index] = card } else { sideTasks.append(card) }
         if selectedTaskID == nil || (activate && !backgroundRequest) { selectedTaskID = id }
@@ -451,7 +456,7 @@ extension AppModel {
         if let playing = data["playing"] as? Bool {
             sideTasks[i].playing = playing
             if sideTasks[i].isMediaTask {
-                sideTasks[i].status = sideTasks[i].hasMedia ? (playing ? "Playing" : "Paused") : "Loading…"
+                sideTasks[i].status = mediaStatus(for: sideTasks[i], observation: data, sourceAccessIssue: parkedBrowsers[id]?.sourceAccessIssue)
             }
         }
     }
@@ -537,7 +542,8 @@ extension AppModel {
         // An unresolved new owner is an independent activity, even at the same URL.
         // Existing-task navigation is prepared by the dispatcher before reaching here.
         let independent = activeRequest != nil && activeRequest?.owner == nil
-        let engineChanged = (browser.systemPage != nil) != (settings.browserEngine == .systemBrowser)
+        let selectedHost = configuredBrowserHost
+        let engineChanged = browser.systemPage?.host !== selectedHost
         if engineChanged && webURL.isEmpty {
             browser.dispose()
             browser = BrowserController(model: self)
@@ -546,7 +552,8 @@ extension AppModel {
         if !independent, !engineChanged, let destination, let target = SurfaceCache.pageKey(destination) {
             if target == SurfaceCache.pageKey(webURL) { return }
             if let existing = sideTasks.first(where: {
-                $0.kind == .web && SurfaceCache.pageKey($0.sourceURL ?? "") == target && parkedBrowsers[$0.id] != nil
+                guard $0.kind == .web, let parked = parkedBrowsers[$0.id] else { return false }
+                return parked.systemPage?.host === selectedHost && SurfaceCache.pageKey($0.sourceURL ?? "") == target
             }) {
                 activateSource(existing)
                 return
@@ -579,9 +586,9 @@ extension AppModel {
     /// UI opening and execution share the same restoration job and task identity.
     private func beginTaskSourceRestore(_ task: SideTask, replacingMedia: Bool = false) throws -> Task<Void, Error> {
         if let job = taskSourceRestorations[task.id] { return job }
-        guard let raw = task.sourceURL, let url = URL(string: raw),
-            ["https", "http"].contains(url.scheme?.lowercased() ?? "")
-        else {
+        let raw = task.sourceURL.flatMap { SessionStore.validURL($0) ? $0 : nil }
+            ?? sessions.entries.first { $0.taskID == task.id }?.url
+        guard let raw else {
             throw AppError.message("This task no longer has a usable page address.")
         }
         let id = task.id
@@ -605,7 +612,7 @@ extension AppModel {
                 try Task.checkCancellation()
                 guard !restored.disposed else { throw CancellationError() }
                 if task.isMediaTask {
-                    restored.setUserPlaybackPaused(true, origin: "restore_saved_task")
+                    restored.holdSavedPlayback()
                     await restored.applyPlaybackPolicy()
                 }
                 if replacingMedia && task.isMediaTask && playbackSources.avoids(raw) {
@@ -741,21 +748,30 @@ extension AppModel {
         if (operation == "pause" || operation == "play") && id == browser.id { cancelRestoration() }
         if operation == "pause" || operation == "play" { controller?.setUserPlaybackPaused(operation == "pause") }
         let generation = controller?.playbackGeneration
+        let navigation = controller?.navigationGeneration
         Task {
+            @MainActor func current() -> Bool {
+                generation == controller?.playbackGeneration && navigation == controller?.navigationGeneration
+                    && controller?.disposed != true && sideTasks.contains { $0.id == id }
+            }
             await controller?.applyPlaybackPolicy()
-            guard generation == controller?.playbackGeneration else { return }
+            guard current() else { return }
             do {
+                let result: [String: Any]
                 if externalBrowser && id == browser.id {
-                    _ = try await performBrowserAction(["action": "media", "operation": operation])
+                    result = try await performBrowserAction(["action": "media", "operation": operation])
                 } else if let controller {
-                    _ = try await controller.action(["action": "media", "operation": operation])
-                }
+                    result = try await controller.action(["action": "media", "operation": operation])
+                } else { return }
+                guard current(), ["play", "pause"].contains(operation), result["hasMedia"] as? Bool == true,
+                    result["playing"] as? Bool == (operation == "play"), result["adPlaying"] as? Bool != true
+                else { return }
+                confirmMusicControl(id, operation: operation, controller: controller)
+            } catch is CancellationError {
             } catch {
-                guard sideTasks.contains(where: { $0.id == id }) else { return }
-                if let i = sideTasks.firstIndex(where: { $0.id == id }) {
-                    sideTasks[i].status = "Open page to continue"
-                }
-                deliverReply("Could not change playback. " + error.localizedDescription, kind: .failure, taskID: id)
+                guard current(), let i = sideTasks.firstIndex(where: { $0.id == id }) else { return }
+                sideTasks[i].status = "Open page to continue"
+                reportMusicControlError(id, operation: operation, detail: error.localizedDescription)
             }
         }
     }

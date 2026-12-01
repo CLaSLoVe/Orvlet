@@ -4,6 +4,7 @@ import WebKit
 /// Coordinates stay local to the compact strip as the window moves across the screen.
 struct StripSourceBounds: ViewModifier {
     let task: UUID?
+    var visible = true
     struct Frames: PreferenceKey {
         static var defaultValue: [UUID?: CGRect] { [:] }
         static func reduce(value: inout [UUID?: CGRect], nextValue: () -> [UUID?: CGRect]) {
@@ -13,7 +14,7 @@ struct StripSourceBounds: ViewModifier {
     func body(content: Content) -> some View {
         content.background {
             GeometryReader { proxy in
-                Color.clear.preference(key: Frames.self, value: [task: proxy.frame(in: .named("compactStrip"))])
+                Color.clear.preference(key: Frames.self, value: visible ? [task: proxy.frame(in: .named("compactStrip"))] : [:])
             }
         }
     }
@@ -123,7 +124,7 @@ struct ContentView: View {
     private var viewport: NSRect { model.sourceIsFullscreen ? playerFrame : model.shellLayout.localVisibleContent }
     private var compact: NSRect { model.shellLayout.localCompact }
     private var stripOpacity: Double {
-        min(1, compact.width / max(1, model.compactSize.width), compact.height / max(1, model.compactSize.height))
+        min(1, compact.width / max(1, model.fullCompactSize.width), compact.height / max(1, model.fullCompactSize.height))
     }
     private var outline: ShellOutline { ShellOutline(layout: model.shellLayout, fullscreen: model.sourceIsFullscreen) }
     private var detailOpacity: Double {
@@ -186,8 +187,7 @@ struct ContentView: View {
             }
             if !compact.isEmpty && !model.sourceIsFullscreen {
                 CalmStrip(model: model)
-                    .frame(width: model.compactSize.width, height: model.compactSize.height)
-                    .frame(width: compact.width, height: compact.height, alignment: .topLeading)
+                    .frame(width: compact.width, height: compact.height, alignment: model.shellLayout.edge == nil ? .bottomTrailing : .topLeading)
                     .clipped().opacity(stripOpacity)
                     .allowsHitTesting(!model.compactRailTucked).accessibilityHidden(model.compactRailTucked)
                     .offset(x: compact.minX, y: compact.minY)
@@ -212,13 +212,15 @@ struct ContentView: View {
                     colors: [model.accent.opacity(0.055), .clear], startPoint: .topTrailing, endPoint: .bottomLeading)
             }
         }
-        .overlay(
-            outline.strokeBorder(
-                scheme == .dark ? Color.white.opacity(0.13) : Color.white.opacity(0.9), lineWidth: 1)
-                .allowsHitTesting(false)
-        )
-        .overlay(outline.strokeBorder(model.accent.opacity(0.12), lineWidth: 0.5)
-            .allowsHitTesting(false))
+        .overlay {
+            ZStack {
+                outline.strokeBorder(scheme == .dark ? Color.white.opacity(0.13) : Color.white.opacity(0.9), lineWidth: 1)
+                outline.strokeBorder(model.accent.opacity(0.12), lineWidth: 0.5)
+            }
+            .opacity(model.stackDimmed && !model.ambientTasks.isEmpty ? 0 : 1)
+            .animation(CalmMotion.animation(reduced: model.motionReduced), value: model.stackDimmed)
+            .allowsHitTesting(false)
+        }
         .clipShape(outline)
         .contentShape(outline)
         .environment(\.calmReducedMotion, model.motionReduced)
@@ -319,8 +321,9 @@ struct DetailContentView: View {
                 Text(toolbarTitle)
                 .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
                 if let task = model.selectedSideTask, let activity = model.taskActivity(task),
+                    activity.statusSymbol != nil || activity == .stale,
                     activity != .succeeded || task.taskSurface?.hasEditableOperation != true {
-                    TaskActivityGlyph(model: model, task: task)
+                    if activity.statusSymbol != nil { TaskActivityGlyph(model: model, task: task) }
                     Text(activity.label).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)

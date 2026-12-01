@@ -57,12 +57,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #else
             NSApp.setActivationPolicy(.accessory)
         #endif
-        let size = model.compactSize
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let home = restoredCompactFrame(screens: NSScreen.screens.map(\.visibleFrame), main: screen)
+        compactHome = home
+        let size = home.size
         panel = ShellPanel(
-            contentRect: NSRect(
-                x: screen.maxX - size.width - 42, y: screen.maxY - size.height - 80,
-                width: size.width, height: size.height),
+            contentRect: home,
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Orvlet"
         panel.isOpaque = false
@@ -154,10 +154,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !model.visibleTasks.isEmpty { showShell(true) }
     }
 
+    func restoredCompactFrame(screens: [NSRect], main: NSRect) -> NSRect {
+        let size = model.fullCompactSize
+        var home = NSRect(x: main.maxX - size.width - 42, y: main.maxY - size.height - 80,
+                          width: size.width, height: size.height)
+        var screen = main
+        if let value = model.preferences.string(forKey: "capsule.parkingFrame") {
+            let saved = NSRectFromString(value)
+            if !saved.isEmpty && saved.midX.isFinite && saved.midY.isFinite {
+                let center = NSPoint(x: saved.midX, y: saved.midY)
+                screen = screens.first { $0.contains(center) } ?? main
+                home = DockCorner(anchor: saved, screen: screen).align(size, to: saved)
+            }
+        }
+        return ShellLayout.place(anchor: home, content: nil, orientation: model.settings.compactLayout, screen: screen).compact
+    }
+
+    private func saveCompactHome() {
+        if let compactHome { model.preferences.set(NSStringFromRect(compactHome), forKey: "capsule.parkingFrame") }
+    }
+
     func parkCapsuleInCorner(in visibleFrame: NSRect? = nil) {
         guard let panel, let screen = visibleFrame ?? panel.screen?.visibleFrame else { return }
         let corner = DockCorner(anchor: compactHome ?? panel.frame, screen: screen)
-        compactHome = corner.align(model.compactSize, to: screen.insetBy(dx: 8, dy: 8))
+        compactHome = corner.align(model.fullCompactSize, to: screen.insetBy(dx: 8, dy: 8))
     }
 
     func resize(to size: NSSize, in visibleFrame: NSRect? = nil) {
@@ -170,21 +190,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let center = NSPoint(x: reference.midX, y: reference.midY)
         let screen = visibleFrame ?? NSScreen.screens.first(where: { $0.frame.contains(center) })?.visibleFrame
             ?? panel.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
-        let anchor = DockCorner(anchor: home, screen: screen).align(compact, to: home)
-        if compactHome == nil { compactHome = anchor }
+        let full = DockCorner(anchor: home, screen: screen).align(model.fullCompactSize, to: home)
+        let parked = ShellLayout.place(anchor: full, content: nil, orientation: model.settings.compactLayout, screen: screen).compact
+        compactHome = parked
         let requested = model.shellContentSize
-        var layout = ShellLayout.place(anchor: anchor, content: requested,
+        var layout = ShellLayout.place(anchor: parked, content: requested,
                                        orientation: model.settings.compactLayout, screen: screen)
+        if requested == nil && model.stackDimmed {
+            // Crop the window around the resting tasks. Their layout stays in the full strip.
+            layout.frame = NSRect(x: parked.maxX - compact.width, y: parked.minY,
+                                  width: compact.width, height: compact.height)
+            if model.ambientTasks.count == 1 {
+                layout.frame = layout.frame.offsetBy(dx: -8, dy: model.settings.compactLayout == .vertical ? 6 : 5)
+            }
+        }
         if model.compactRailTucked, let requested {
             let previous = targetShellLayout ?? model.shellLayout
             let card = previous.edge == nil ? layout.content : previous.content
-            layout = ShellLayout.pinned(anchor: anchor, detail: card, size: requested, screen: screen,
+            layout = ShellLayout.pinned(anchor: parked, detail: card, size: requested, screen: screen,
                 alignToCapsule: !wasPinned)
         } else if let target = targetShellLayout, model.shellExpanded, requested == lastContentSize,
            lastShowingWeb == model.showingWeb, lastOrientation == model.settings.compactLayout,
            target.edge == layout.edge, target.corner == layout.corner,
            target.frame.width <= screen.width - 16, target.frame.height <= screen.height - 16,
-           target.compact.size == compact, (target.compactViewport != nil) == model.compactRailTucked {
+           target.compact.size == parked.size, (target.compactViewport != nil) == model.compactRailTucked {
             // A refresh after live resize must keep the exact frame the person released.
             layout = target.fitting(screen)
         }
@@ -273,10 +302,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    func windowWillClose(_ notification: Notification) {
-        if notification.object as? NSWindow === settingsWindow { (settingsOwner ?? model).setupDismissed = true }
-    }
-
     func windowDidBecomeKey(_ notification: Notification) {
         if notification.object as? NSWindow === panel { model.stackHasKeyboardFocus = true }
     }
@@ -293,6 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else {
             // AppKit may deliver the last move notification after mouse-up.
             synchronizeWindowMove()
+            saveCompactHome()
             moveInterruptedAnimation = false
         }
         model.controlInteraction(active)
@@ -312,14 +338,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard delta != .zero else { return }
         let wasAnimating = shellMotion.isRunning
         shellMotion.cancel()
-        if model.shellExpanded, let home = compactHome {
+        if let home = compactHome {
             compactHome = home.offsetBy(dx: delta.x, dy: delta.y)
         }
         var layout = model.shellLayout.translated(x: delta.x, y: delta.y)
         layout.frame = panel.frame
         model.shellLayout = layout
         targetShellLayout = wasAnimating || moveInterruptedAnimation ? nil : layout
-        if !model.shellExpanded { compactHome = layout.compact }
+        if compactHome == nil { compactHome = layout.compact }
+        if !userMoveActive { saveCompactHome() }
         if wasAnimating { resize(to: model.windowSize) }
     }
 
@@ -463,6 +490,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return .terminateLater
     }
     func applicationWillTerminate(_ notification: Notification) {
+        saveCompactHome()
         model.stopReminderRepeats()
         model.stopReminderSound()
         if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor) }
@@ -562,9 +590,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func showPet() { showShell(true) }
     @objc func quit() { NSApp.terminate(nil) }
     func showSetup(for previewModel: AppModel? = nil) {
-        let owner = previewModel ?? model
-        owner.setupDismissed = false
-        openSettings(tab: 3, for: owner)
+        openSettings(tab: 3, for: previewModel)
     }
     @objc func showSettings() { openSettings(tab: 0) }
     func openSettings(tab: Int, for previewModel: AppModel? = nil) {

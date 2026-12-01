@@ -93,16 +93,14 @@ extension AppModel {
             settings.save()
             if connections { bridge.start() } else { bridge.stop() }
         }
-        checkStartupReadiness(requestPermission: true, show: true)
+        checkStartupReadiness(requestPermission: true)
     }
-    func checkStartupReadiness(requestPermission: Bool = false, show: Bool = false) {
+    func checkStartupReadiness(requestPermission: Bool = false) {
         #if DEBUG
             if isLiveTest && readinessConnectionsOverride == nil { return }
         #else
             guard !isLiveTest else { return }
         #endif
-        if show { setupDismissed = false }
-        if show || (!setupReviewed && !setupDismissed) { onSetup?() }
         guard !setupChecking else {
             readinessRecheckPending = true
             readinessPromptPending = readinessPromptPending || requestPermission
@@ -155,7 +153,6 @@ extension AppModel {
                     ? .ready : .unavailable("Local connections need attention")
             }
             preferences.set(setupReady, forKey: "setup.verified.v1")
-            if !setupReady && !setupDismissed { onSetup?() }
         }
     }
     private func finishReadinessCheck() {
@@ -285,10 +282,7 @@ struct SetupReadinessView: View {
             }
             HStack {
                 if !embedded && (!model.setupReady || changed) {
-                    Button("Not now") {
-                        model.setupDismissed = true
-                        close()
-                    }.buttonStyle(.plain).foregroundStyle(.secondary)
+                    Button("Not now", action: close).buttonStyle(.plain).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if model.setupChecking { ProgressView().controlSize(.small) }

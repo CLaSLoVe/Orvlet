@@ -32,7 +32,7 @@ enum DetailViewportCheck {
         model.sideTasks = [task]
         model.selectedTaskID = task.id
         model.hasCustomSurface = true
-        let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let focus = BackgroundFocusCheck()
         let screen = NSRect(x: -16000, y: -16000, width: 1200, height: 900)
         let anchor = NSRect(x: screen.maxX - 380, y: screen.maxY - 180,
                             width: model.compactSize.width, height: model.compactSize.height)
@@ -88,17 +88,26 @@ enum DetailViewportCheck {
         try await SideScreenCheck.snapshot(panel, path: "/tmp/orvlet-stable-source.png")
         model.settings.reduceMotion = false
         model.selectTask(task.id, expanded: true, preferSource: false)
-        if !model.motionReduced {
-            try await Task.sleep(for: .milliseconds(100))
+        if !model.motionReduced && CGDisplayIsAsleep(CGMainDisplayID()) == 0 {
+            func betweenSourceAndCard(_ frame: NSRect) -> Bool {
+                frame.width > card.width && frame.width < resized.frame.width &&
+                    frame.maxX < resized.frame.maxX && frame.maxX > card.maxX
+            }
+            let deadline = ContinuousClock.now + .seconds(1)
+            while !betweenSourceAndCard(panel.frame), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(8))
+            }
             let middle = panel.frame
-            try check(middle.width > card.width && middle.width < resized.frame.width &&
-                      middle.maxX < resized.frame.maxX && middle.maxX > card.maxX,
+            try check(betweenSourceAndCard(middle),
                       "The window shrinks and slides back together through an intermediate frame")
             model.openTaskFromDoubleClick(task.id)
             try check(panel.frame == middle, "Reversing a transition starts at the displayed frame")
             try await Task.sleep(for: .milliseconds(450))
             try check(panel.frame == resized.frame, "Rapid reversal lands at the resized webpage")
             model.selectTask(task.id, expanded: true, preferSource: false)
+        } else if !model.motionReduced {
+            try await Task.sleep(for: .milliseconds(450))
+            try check(panel.frame == card, "With the display asleep the transition settles at the card without display ticks")
         }
         try await Task.sleep(for: .milliseconds(450))
         try check(panel.frame == card && !panel.styleMask.contains(.resizable), "The card returns to its original frame and corner")
@@ -442,7 +451,7 @@ enum DetailViewportCheck {
         try check(!model.hasUnreadReply && model.conversationTaskID == nil && !model.conversationHistoryVisible,
                   "Deleting the unread message restores the ordinary new-task composer")
         panel.orderOut(nil)
-        try StateMachineCheck.require(NSWorkspace.shared.frontmostApplication?.processIdentifier == foreground && !panel.isVisible,
+        try StateMachineCheck.require(!focus.tookFocus && !panel.isVisible,
             "Card/source frame checks run offscreen without changing desktop focus", &checks)
         return checks
     }

@@ -208,4 +208,8 @@ extension AppModel {
             activeReminderSounds[channel] = ActiveReminderSound(player: player, eventID: eventID, persistence: persistence)
         }
     }
+
+    func playMessageCue(_ eventID: UUID) {
+        playReminderSound(intensity: .gentle, eventID: eventID, persistence: .brief)
+    }
 }

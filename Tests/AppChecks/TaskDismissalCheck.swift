@@ -157,6 +157,43 @@ enum TaskDismissalCheck {
         model.persistSideTasks()
         try check(model.orderedTasks.isEmpty && model.visibleTasks.isEmpty && model.overflowTaskCount == 0,
                   "Dragging the compact card outside removes it from both the capsule and Tasks")
+        // Both real command jobs stay in the model decision while the person switches between them.
+        model.settings.main = Endpoint(baseURL: "http://127.0.0.1:19244", model: "fixture")
+        model.agent.completionOverride = { _ in
+            try await Task.sleep(for: .seconds(90))
+            throw CancellationError()
+        }
+        model.startCommand("Estimate travel time", forceNewTask: true)
+        model.startCommand("Calculate shipping costs", forceNewTask: true)
+        let pending = model.commandRuns.compactMap { $0.context?.placeholderID }
+        let jobs = model.commandRuns.compactMap(\.job)
+        defer { for job in jobs { job.cancel() } }
+        try check(pending.count == 2, "Both requests have their own preparation card")
+        host.rootView = AnyView(CalmStrip(model: model))
+        window.setContentSize(model.compactSize)
+        try await settle()
+        for index in pending.indices {
+            let id = pending[index]
+            model.openTaskConversation(pending[1 - index])
+            try await settle()
+            guard let target = compactTargets(host).first(where: { $0.identifier?.rawValue == id.uuidString && $0.bounds.width > 50 })
+            else { throw AppError.message("Missing rendered preparation card") }
+            click(target.convert(NSPoint(x: target.bounds.midX, y: target.bounds.midY), to: nil))
+            try await settle()
+            try check(model.commandPanelVisible && model.conversationTaskID == id && model.commandRuns.count == 2,
+                      "Clicking a preparing capsule opens its own conversation while both requests continue")
+        }
+        model.taskShelfVisible = true
+        host.rootView = AnyView(CalmTaskShelf(model: model))
+        window.setContentSize(model.shellContentSize!)
+        try await settle()
+        let older = try title(pending[0])
+        click(older.convert(NSPoint(x: older.bounds.midX, y: older.bounds.midY), to: nil))
+        try await Task.sleep(for: .seconds(1))
+        try check(model.commandPanelVisible && model.conversationTaskID == pending[0],
+                  "The Tasks list opens the older preparation card's own conversation")
+        for id in pending { model.stopCommand(for: id) }
+        for job in jobs { await job.value }
         print(JSONText.encode(["ok": true, "remaining": model.orderedTasks.map { ["id": $0.id.uuidString, "title": $0.title] }]))
     }
 }

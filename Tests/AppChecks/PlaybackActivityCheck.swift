@@ -4,6 +4,29 @@
 
     @MainActor
     enum PlaybackActivityCheck {
+        private static func checkQuietCapsules(_ model: AppModel, checks: inout [String]) throws {
+            var player = SideTask(kind: .web, title: "Night Drive")
+            player.listening = true
+            let cards = [(player, "music.note"), (SideTask(kind: .web, title: "Forecast"), "globe"),
+                         (SideTask(kind: .workspace, title: "Exchange rate"), "square.grid.2x2"),
+                         (SideTask(kind: .result, title: "Export"), "text.bubble"),
+                         (SideTask(kind: .calendar, title: "Meeting"), "calendar"), (SideTask(kind: .timer, title: "Tea"), "timer")]
+            for (var card, expectedSymbol) in cards {
+                model.sideTasks = [card]
+                model.recordTaskOutcome(card.id, .interfaceFailed)
+                let failedUpdate = model.taskActivity(card)
+                model.taskActivityReceipts[card.id] = nil
+                card.status = "Needs attention"
+                let savedFailure = model.taskActivity(card)
+                card.dataIssue = "Refresh unavailable"
+                let stale = model.taskActivity(card)
+                try StateMachineCheck.require(failedUpdate == .interfaceFailed && savedFailure == .failed && stale == .stale
+                    && [failedUpdate, savedFailure, stale].allSatisfy { $0?.statusSymbol == nil }
+                    && card.symbol == expectedSymbol,
+                    "The \(card.title) task keeps its own icon for failed requests, restored failures and stale readings", &checks)
+            }
+        }
+
         static func run() async throws -> [String] {
             var checks: [String] = []
             func check(_ condition: Bool, _ label: String) throws {
@@ -18,6 +41,7 @@
             model.settings.autoAdapt = false
             model.settings.allowAgents = false
             model.settings.reduceMotion = true
+            try checkQuietCapsules(model, checks: &checks)
             let browser = model.browser
             let id = browser.id
             browser.setUserPlaybackPaused(true)
@@ -184,6 +208,7 @@
 
             // Exercise the real direct-control path against a held local player; no sound or external source is opened.
             _ = try await browser.action(["action": "navigate", "url": "http://127.0.0.1:19244/fixture"])
+            _ = try await browser.evaluate("const recording = document.querySelector('audio'); recording.srcObject = new MediaStream(); recording.pause(); true")
             // Changing hosts clears listening intent; explicitly opt this local fixture into music controls.
             if let index = model.sideTasks.firstIndex(where: { $0.id == id }) {
                 model.sideTasks[index].listening = true
@@ -233,6 +258,12 @@
                 try await Task.sleep(for: .milliseconds(200))
                 try await SideScreenCheck.snapshot(
                     window, path: "/tmp/orvlet-playback-recovered-\(dark ? "dark" : "light").png")
+                if !dark {
+                    model.recordTaskOutcome(id, .failed)
+                    try await Task.sleep(for: .milliseconds(200))
+                    try await SideScreenCheck.snapshot(window, path: "/tmp/orvlet-retryable-failure.png")
+                    model.taskActivityReceipts[id] = nil
+                }
                 window.orderOut(nil)
             }
             model.taskShelfVisible = true

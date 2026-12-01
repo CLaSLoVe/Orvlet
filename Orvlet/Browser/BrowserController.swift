@@ -12,6 +12,9 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
     var lastState: [String: Any] = [:]
     private var pendingMediaReplacement: (failed: String, next: String)?
     private var attemptedMediaSources = Set<String>()
+    private var lastObservedNavigation: Int?
+    var failedPlayControl: (page: String, media: String?, detail: String, messageID: UUID)?
+
 
     func tryAlternateMedia(_ page: String, state: [String: Any]) -> Bool {
         guard let failed = state["activeMediaSource"] as? String, SessionStore.validURL(failed),
@@ -66,6 +69,7 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
     var pendingSignInEntry: String?
     private(set) var sourceAccessIssue: String?
     private(set) var userPausedPlayback = false
+    private var lastUserPause = Date.distantPast
     private(set) var waitingForInterface = false
     private(set) var restoringPlayback = false
     private var playbackRevision = 0
@@ -81,6 +85,17 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
         installUserScripts()
     }
     func setUserPlaybackPaused(_ paused: Bool, origin: String = "direct") {
+        if paused { lastUserPause = Date() }
+        setPlaybackPaused(paused, origin: origin)
+    }
+    func holdSavedPlayback() {
+        setPlaybackPaused(true, origin: "restore_saved_task")
+    }
+    func authorizePlayback(requestedAt: Date, origin: String) throws {
+        guard lastUserPause <= requestedAt else { throw CancellationError() }
+        setPlaybackPaused(false, origin: origin)
+    }
+    private func setPlaybackPaused(_ paused: Bool, origin: String) {
         Diagnostics.record("playback_intent", ["taskID": id.uuidString, "paused": paused, "origin": origin])
         #if DEBUG
             if model.isLiveTest && origin == "direct" {
@@ -144,9 +159,12 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
                             ])
                         if let systemPage {
                             let hostRevision = systemPage.host.revision
+                            let connection = systemPage.client
                             do { try await systemPage.updateGate() }
+                            catch is CancellationError {}
                             catch {
-                                if !disposed, !systemPage.host.closing, systemPage.host.revision == hostRevision {
+                                if !disposed, !systemPage.host.closing, systemPage.host.revision == hostRevision,
+                                    systemPage.client === connection {
                                     systemBrowserFailed(error.localizedDescription)
                                     if systemPage.host.native { systemPage.disconnectNativePage() }
                                     else { systemPage.host.stop() }
@@ -246,8 +264,7 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
         AdBlocker.installHelper(in: config.userContentController, enabled: model.settings.blockAds)
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 500, height: 300), configuration: config)
         super.init()
-        if model.usesNativeBrowser { systemPage = SystemBrowserPage(host: model.nativeBrowserHost, owner: self) }
-        else if model.settings.browserEngine == .systemBrowser { systemPage = SystemBrowserPage(host: model.systemBrowserHost, owner: self) }
+        if let host = model.configuredBrowserHost { systemPage = SystemBrowserPage(host: host, owner: self) }
         else if #available(macOS 15.4, *) { model.extensions.register(webView) }
         windowPlayer.web = webView
         windowPlayer.page = systemPage
@@ -305,7 +322,8 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
     func updateState(_ data: [String: Any]) {
         // Click/scroll acknowledgements are not page snapshots. Keep the last
         // verified media state until the page sends a complete observation.
-        guard !disposed, data["url"] is String else { return }
+        guard !disposed, let address = data["url"] as? String,
+            address.components(separatedBy: "#").first != "about:blank" else { return }
         if (data["reminderMusicGain"] as? Double ?? 1) != model.playbackCoordinator.reminderMusicGain {
             applyReminderMusicDucking()
         }
@@ -329,12 +347,22 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
                     "held": playbackSuspended,
                 ])
         }
-        if !loading, let page = data["url"] as? String, page == lastState["url"] as? String,
-            data["adPlaying"] as? Bool != true, lastState["adPlaying"] as? Bool != true,
-            data["playbackFailed"] as? Bool != true, lastState["playbackFailed"] as? Bool != true,
-            data["playing"] as? Bool == true, lastState["playing"] as? Bool == true,
-            data["activeMediaSource"] as? String == lastState["activeMediaSource"] as? String,
-            let before = lastState["currentTime"] as? Double, let after = data["currentTime"] as? Double, after > before {
+        let displayedURL = (systemPage?.currentURL ?? webView.url)?.absoluteString
+        if let failure = failedPlayControl, !loading, displayedURL == address, failure.page != address {
+            if model.musicErrors[id] == failure.detail { model.musicErrors[id] = nil }
+            failedPlayControl = nil
+        }
+        if !loading, lastObservedNavigation == navigationGeneration, let page = data["url"] as? String,
+            MusicPlayback.advances(from: lastState, to: data) {
+            if let failure = failedPlayControl, page == failure.page,
+                failure.media == nil || failure.media == data["activeMediaSource"] as? String,
+                data["hasMedia"] as? Bool == true, lastState["hasMedia"] as? Bool == true,
+                displayedURL == page,
+                model.musicBrowser(id) === self {
+                failedPlayControl = nil
+                if model.musicErrors[id] == failure.detail { model.musicErrors[id] = nil }
+                model.resolveTaskIssue(id, source: .playback, messageID: failure.messageID)
+            }
             model.playbackSources.recovered(page)
             if let replacement = restoredPlaybackReplacement, MusicTrack.videoID(page) == replacement.selected.id {
                 model.playbackSources.verified(replacement.selected, for: replacement.original)
@@ -354,6 +382,7 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
             model.siteMemory.invalidateSession(origin: route.origin, profile: profile)
         }
         lastState = data
+        lastObservedNavigation = navigationGeneration
         guard model.browser === self else {
             model.updateBackgroundTask(id, data: data)
             return
@@ -397,7 +426,7 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
         guard !disposed else { return }
         activeNavigation = navigation
         sourceAccessIssue = nil
-        model.musicErrors[id] = nil
+        if failedPlayControl == nil { model.musicErrors[id] = nil }
         committedNavigation = nil
         navigationGeneration += 1
         Diagnostics.record("source_navigation", ["taskID": id.uuidString, "revision": navigationGeneration])
@@ -728,7 +757,7 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
             try Task.checkCancellation()
             ToolExecutionScope.current?.effectStarted = true
             if let systemPage {
-                if operation == "reload", !systemPage.host.isRunning || systemPage.client?.closed == true,
+                if operation == "reload", !systemPage.host.isRunning || systemPage.client?.closed != false,
                     let url = currentURL, ["http", "https"].contains(url.scheme ?? "") {
                     return try await action(["action": "navigate", "url": url.absoluteString])
                 }

@@ -61,7 +61,7 @@ struct MusicCard: View {
                     Text(
                         state.ad
                             ? "Playback will continue after the ad"
-                            : model.musicErrors[task.id] != nil ? "Playback unavailable"
+                            : model.musicPlaybackIssue(task.id) != nil ? "Playback unavailable"
                             : loading || !state.ready ? "Connecting…" : state.live ? "Live" : "Playback"
                     )
                     .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
@@ -185,9 +185,10 @@ struct MusicCard: View {
                 }
             }
             }
-            if let error = model.musicErrors[task.id] {
+            if let error = model.musicPlaybackIssue(task.id) {
                 HStack(spacing:8) {
                     Text(error).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("music-error")
                     Spacer(minLength:0)
                     Button("Open page") { model.openTaskFromDoubleClick(task.id) }

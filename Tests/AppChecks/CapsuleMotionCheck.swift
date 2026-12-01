@@ -80,7 +80,7 @@ enum CapsuleMotionCheck {
         model.settings.reduceMotion = true
         delegate.resize(to: model.windowSize, in: screen)
         model.settings.reduceMotion = false
-        if !model.motionReduced {
+        if !model.motionReduced && CGDisplayIsAsleep(CGMainDisplayID()) == 0 {
             model.selectTask(id, expanded: true)
             for _ in 0..<25 {
                 if let fraction = model.shellLayout.reveal?.fraction, fraction > 0.08 { break }
@@ -95,6 +95,13 @@ enum CapsuleMotionCheck {
             try await Task.sleep(for: .milliseconds(450))
             try check(panel.frame == home.frame && model.shellLayout.reveal == nil,
                       "The reversed animation lands at its original parked position")
+        } else if !model.motionReduced {
+            model.selectTask(id, expanded: true)
+            try await Task.sleep(for: .milliseconds(450))
+            try check(panel.frame == expanded.frame, "A sleeping display settles the expanded shell without display ticks")
+            model.collapse()
+            try await Task.sleep(for: .milliseconds(450))
+            try check(panel.frame == home.frame, "A sleeping display returns the capsule to its parked position")
         }
         func handle(in view: NSView) -> WindowDragArea.DragView? {
             if let drag = view as? WindowDragArea.DragView, drag.identifier?.rawValue == timerTool.id.uuidString,
@@ -153,6 +160,144 @@ enum CapsuleMotionCheck {
         panel.orderOut(nil)
         try check(!focus.tookFocus,
                   "Capsule motion checks preserve desktop focus")
+        checks += try await idleCapsule()
+        return checks
+    }
+
+    private static func idleCapsule() async throws -> [String] {
+        var checks: [String] = []
+        let suite = "orvlet-idle-capsule-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults)
+        model.isLiveTest = true
+        model.settings.reduceMotion = true
+        model.settings.appearance = .light
+        model.settings.autoAdapt = false
+        let note = SideTask(kind: .workspace, title: "Moonlight")
+        model.sideTasks = [note]
+        model.pointerChanged(true)
+        let screen = NSRect(x: -16000, y: -16000, width: 1800, height: 1000)
+        let delegate = AppDelegate(model: model)
+        let panel = ShellPanel(contentRect: delegate.restoredCompactFrame(screens: [screen], main: screen),
+                               styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        delegate.panel = panel
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        let host = NSHostingView(rootView: ContentView(model: model))
+        host.sizingOptions = []
+        panel.contentView = host
+        model.onResize = { [weak delegate] size in delegate?.resize(to: size, in: screen) }
+        delegate.resize(to: model.windowSize, in: screen)
+        panel.orderBack(nil)
+        defer { panel.orderOut(nil) }
+
+        func checkDisplayedRow(_ expected: NSRect) throws {
+            func marker(in view: NSView) -> NSView? {
+                if view is TaskDragSourceMarker.Marker && view.identifier?.rawValue == note.id.uuidString { return view }
+                return view.subviews.lazy.compactMap { marker(in: $0) }.first
+            }
+            host.layoutSubtreeIfNeeded()
+            guard let row = marker(in: host) else { throw AppError.message("Missing rendered capsule") }
+            let actual = panel.convertToScreen(row.convert(row.bounds, to: nil))
+            guard abs(actual.minX - expected.minX) <= 1, abs(actual.minY - expected.minY) <= 1,
+                  actual.size == expected.size else {
+                throw AppError.message("Capsule moved: expected \(expected), rendered \(actual)")
+            }
+        }
+
+        func checkRow(_ expected: NSRect, from start: ShellLayout, to end: ShellLayout) async throws {
+            for progress in [0.2, 0.5, 0.8, 1.0] {
+                let layout = end.transitioning(from: start, progress: progress)
+                panel.setFrame(layout.frame, display: false)
+                model.shellLayout = layout
+                try await Task.sleep(for: .milliseconds(24))
+                try checkDisplayedRow(expected)
+                if progress == 0.5 && end.frame.width < start.frame.width {
+                    let orientation = model.settings.compactLayout.rawValue
+                    try await SideScreenCheck.snapshot(panel, path: "/tmp/orvlet-idle-mid-" + orientation + ".png")
+                }
+            }
+            checks.append("The rendered task stays anchored throughout the toolbar transition")
+        }
+
+        for orientation in [CompactLayout.vertical, .horizontal] {
+            model.settings.compactLayout = orientation
+            delegate.resize(to: model.windowSize, in: screen)
+            try await Task.sleep(for: .milliseconds(100))
+            let full = panel.frame
+            let fullLayout = model.shellLayout
+            guard let row = model.compactSourceFrames[note.id] else { throw AppError.message("Missing task control") }
+            let taskFrame = NSRect(x: full.minX + row.minX, y: full.maxY - row.maxY,
+                                   width: row.width, height: row.height)
+            try checkDisplayedRow(taskFrame)
+            model.pointerChanged(false)
+            try await Task.sleep(for: .milliseconds(200))
+            try StateMachineCheck.require(!model.stackDimmed, "Brief pointer exits keep the toolbar visible", &checks)
+            try await Task.sleep(for: .milliseconds(440))
+            try StateMachineCheck.require(model.stackDimmed && model.compactSourceFrames[nil] == nil
+                                          && panel.frame == taskFrame,
+                                          "The idle \(orientation) window fits its task at the original screen coordinates", &checks)
+            if orientation == .vertical {
+                try await SideScreenCheck.snapshot(panel, path: "/tmp/orvlet-idle-capsule.png")
+            }
+            let idleLayout = model.shellLayout
+            try await checkRow(taskFrame, from: fullLayout, to: idleLayout)
+            model.pointerChanged(true)
+            try await Task.sleep(for: .milliseconds(90))
+            try StateMachineCheck.require(panel.frame == full && model.compactSourceFrames[nil] != nil,
+                                          "Pointer entry restores the toolbar and its full hit area", &checks)
+            if orientation == .vertical {
+                try await SideScreenCheck.snapshot(panel, path: "/tmp/orvlet-hover-capsule.png")
+            }
+            try await checkRow(taskFrame, from: idleLayout, to: fullLayout)
+            model.settings.reduceMotion = false
+            if !model.motionReduced && CGDisplayIsAsleep(CGMainDisplayID()) == 0 {
+                model.pointerChanged(false)
+                let deadline = Date().addingTimeInterval(2)
+                while panel.frame.width > full.width - 3 && Date() < deadline {
+                    try await Task.sleep(for: .milliseconds(8))
+                }
+                try StateMachineCheck.require(panel.frame.width > taskFrame.width && panel.frame.width < full.width,
+                                              "The live toolbar can reverse before it finishes hiding", &checks)
+                try checkDisplayedRow(taskFrame)
+                model.pointerChanged(true)
+                for _ in 0..<24 {
+                    try await Task.sleep(for: .milliseconds(16))
+                    try checkDisplayedRow(taskFrame)
+                }
+                try StateMachineCheck.require(panel.frame == full, "Re-entering restores the toolbar around the same task", &checks)
+            }
+            model.settings.reduceMotion = true
+        }
+        delegate.windowMoveChanged(true)
+        panel.setFrameOrigin(NSPoint(x: screen.minX + 180, y: screen.minY + 125))
+        delegate.windowMoveChanged(false)
+        let parked = panel.frame
+        model.selectTask(note.id, expanded: true)
+        try await Task.sleep(for: .milliseconds(80))
+        let restored = AppDelegate(model: AppModel(defaults: defaults))
+        restored.model.settings.compactLayout = .horizontal
+        restored.model.sideTasks = [note]
+        try StateMachineCheck.require(restored.restoredCompactFrame(screens: [screen], main: screen) == parked,
+                                      "A fresh shell restores the moved capsule independently of the open card", &checks)
+        model.collapse()
+        model.sideTasks.append(SideTask(kind: .workspace, title: "Notes"))
+        model.settings.compactTaskLimit = 2
+        model.pointerChanged(false)
+        try await Task.sleep(for: .milliseconds(650))
+        try StateMachineCheck.require(model.compactSourceFrames.count == 2 && model.compactSourceFrames[nil] == nil,
+                                      "Both tasks stay available in the idle stack", &checks)
+        model.sideTasks = []
+        try await Task.sleep(for: .milliseconds(100))
+        try StateMachineCheck.require(panel.frame.size == NSSize(width: 48, height: 30),
+                                      "An empty idle stack retains a small hover target", &checks)
+        model.pointerChanged(true)
+        try await Task.sleep(for: .milliseconds(90))
+        try StateMachineCheck.require(model.compactSourceFrames[nil] != nil, "The empty capsule reveals Add on hover", &checks)
+        let other = NSRect(x: 0, y: 0, width: 1024, height: 768)
+        try StateMachineCheck.require(other.contains(restored.restoredCompactFrame(screens: [other], main: other)),
+                                      "A disconnected display leaves the restored capsule reachable", &checks)
         return checks
     }
 }

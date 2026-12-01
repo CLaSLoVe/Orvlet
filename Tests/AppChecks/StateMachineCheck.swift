@@ -48,8 +48,10 @@
                     try JSONSerialization.data(withJSONObject: ["ok": true, "checks": checks]).write(to: report)
                     exit(0)
                 }
+                checks += try await SetupCheck.quietLaunch()
                 checks += try await playbackRecoveryChecks()
                 checks += try SavedMusicPlayerCheck.run()
+                checks += try await TaskLifecycleCheck.requestCompletionChecks()
                 checks += try await stateChecks()
                 checks += try journalRecoveryChecks()
                 checks += try await DecisionAPICheck.render()
@@ -61,6 +63,7 @@
                 checks += try await CapsuleMotionCheck.run()
                 checks += try await PlaybackActivityCheck.run()
                 checks += try await MusicRequestCheck.routingChecks()
+                checks += try await RequestRoutingCheck.editableToolRouting()
                 if #available(macOS 15.4, *) { checks += try await extensionChecks() }
                 try require(
                     NSApplication.shared.windows.allSatisfy { !$0.isVisible },
@@ -218,6 +221,105 @@
             let model = AppModel(defaults: defaults)
             model.isLiveTest = true
             model.persistHistory = false
+            let player = model.browser
+            let sourceWindow = NSWindow(contentRect: NSRect(x: -16000, y: -16000, width: 400, height: 300),
+                styleMask: .borderless, backing: .buffered, defer: false)
+            sourceWindow.contentView = player.webView
+            sourceWindow.orderBack(nil)
+            defer { sourceWindow.orderOut(nil); player.dispose() }
+            let publicVideo = "https://www.bilibili.com/zh-Hans/video/BV18EcezwEZc/"
+            player.webView.loadHTMLString("""
+                <meta http-equiv="Content-Security-Policy" content="default-src 'none'">
+                <title>DREAM FUNK — Lumix/Kxrsed</title>
+                <div id="bilibili-player">您当前的浏览器不支持 HTML5 播放器</div>
+                <aside>您当前的浏览器不支持 HTML5 播放器</aside>
+                """, baseURL: URL(string: publicVideo))
+            for _ in 0..<100 {
+                if (try? await player.webView.evaluateJavaScript("!!document.getElementById('bilibili-player')")) as? Bool == true { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let unsupported = try await player.observe()
+            player.updateState(unsupported)
+            model.markPlaybackTask(player.id)
+            try require(model.musicPlaybackIssue(player.id) != nil && model.sideTasks.first(where: { $0.id == player.id })?.status == "Open page to continue"
+                && unsupported["playbackFailed"] as? Bool == false && !model.playbackSources.avoids(publicVideo),
+                "A browser-incompatible player exposes its error on the music card without blacklisting the recording", &checks)
+            if let card = model.sideTasks.first(where: { $0.id == player.id }) {
+                let size = NSSize(width: 328, height: model.musicCardHeight(card))
+                let view = NSHostingView(rootView: MusicCard(model: model, task: card)
+                    .frame(width: size.width, height: size.height).background(CalmVisualStyle.windowFill(.light))
+                    .environment(\.colorScheme, .light))
+                let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -16000, y: -16000), size: size),
+                    styleMask: .borderless, backing: .buffered, defer: false)
+                window.appearance = NSAppearance(named: .aqua)
+                window.contentView = view
+                view.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                try await SideScreenCheck.snapshot(window, path: "/tmp/orvlet-unsupported-player.png")
+            }
+            _ = try await player.evaluate("document.getElementById('bilibili-player').textContent = ''; true")
+            let waiting = try await player.observe()
+            player.updateState(waiting)
+            try require(model.musicPlaybackIssue(player.id) == nil && model.sideTasks.first(where: { $0.id == player.id })?.status == "Loading…",
+                "Text outside the player cannot turn a loading page into a format error", &checks)
+            let firstSample: [String: Any] = ["url": publicVideo, "activeMediaSource": "stream-a", "playing": true, "currentTime": 1.0]
+            let secondSample = firstSample.merging(["currentTime": 2.0]) { _, new in new }
+            for change: [String: Any] in [["url": "https://example.invalid/another-task"], ["activeMediaSource": "stream-b"], ["adPlaying": true]] {
+                try require(!MusicPlayback.advances(from: firstSample, to: secondSample.merging(change) { _, new in new }, minimum: 0.2),
+                    "A later timestamp on a different page, different stream or advertisement cannot verify playback (\(change.keys.first!))", &checks)
+            }
+            let local = "http://127.0.0.1:19244/fixture?missing-media"
+            _ = try await player.action(["action": "navigate", "url": local])
+            model.markPlaybackTask(player.id)
+            _ = try await player.evaluate("""
+                window.savedAudio = document.querySelector('audio'); savedAudio.remove();
+                window.mediaAttempts = 0;
+                const originalAct = window.__orvlet.act.bind(window.__orvlet);
+                window.__orvlet.act = async input => { try { return await originalAct(input) } finally { window.mediaAttempts++ } };
+                true
+                """)
+            model.reportTaskIssue(player.id, source: .playback, detail: "The queue update failed")
+            let queueIssue = model.messages.last?.id
+            let beforeAttempts = model.messages.count
+            for attempt in 1...2 {
+                model.controlMedia(player.id, operation: "play")
+                for _ in 0..<120 {
+                    if (try? await player.evaluate("window.mediaAttempts")) as? Int == attempt && model.musicErrors[player.id] != nil { break }
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+            }
+            player.updateState(try await player.observe())
+            let issues = model.messages.dropFirst(beforeAttempts).filter { $0.taskID == player.id && $0.issueSource == TaskIssueSource.playback.rawValue }
+            try require(try await player.evaluate("window.mediaAttempts") as? Int == 2 && issues.count == 1 && model.messages.count == beforeAttempts + 1
+                && model.sideTasks.first(where: { $0.id == player.id })?.status == "Open page to continue",
+                "Retrying a missing player records one unresolved playback issue and keeps the card actionable after a refresh", &checks)
+            _ = try await player.evaluate("savedAudio.muted = true; document.body.append(savedAudio); true")
+            for _ in 0..<120 {
+                if (try? await player.evaluate("savedAudio.readyState >= 2")) as? Bool == true { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            player.updateState(try await player.observe())
+            try require(model.musicErrors[player.id] != nil, "Loading a playable element alone cannot confirm that a failed Play recovered", &checks)
+            try await model.performMusicControl(player.id, operation: "volume", value: 0)
+            try require(model.musicErrors[player.id] != nil && model.messages.first(where: { $0.id == queueIssue })?.issueResolved != true,
+                "Adjusting volume preserves the pending Play and the separate queue incident", &checks)
+            _ = try await player.evaluate("savedAudio.volume = 0; savedAudio.play().catch(e => window.fixturePlayError = e.message); true")
+            for _ in 0..<80 where model.musicErrors[player.id] != nil {
+                player.updateState(try await player.observe())
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try require(model.musicPlaybackIssue(player.id) == nil && model.messages.first(where: { $0.id == issues.first?.id })?.issueResolved == true
+                && model.messages.first(where: { $0.id == queueIssue })?.issueResolved != true
+                && model.sideTasks.first(where: { $0.id == player.id })?.status == "Playing",
+                "Playback advancing directly on the source resolves only its failed Play and preserves the separate queue issue", &checks)
+            _ = try await player.evaluate("savedAudio.pause(); savedAudio.play = async () => {}; true")
+            player.updateState(try await player.observe())
+            model.musicErrors[player.id] = "Playback did not start"
+            var rejected = false
+            do { try await model.performMusicControl(player.id, operation: "play") }
+            catch { rejected = true }
+            try require(rejected && model.musicErrors[player.id] != nil && model.musicPlayback[player.id]?.playing == false,
+                "An accepted play command that leaves the actual player paused cannot clear a playback failure", &checks)
             let restored = try await model.savedPlaybackReplacement(bad.url, title: bad.title, task: nil)
             try require(restored?.selected.id == third.id, "Restoring a failed saved video resolves directly to its verified replacement", &checks)
             let browser = BrowserController(model: model)

@@ -4,11 +4,16 @@ import Foundation
 extension AgentController {
     /// Transport proof belongs to the player, independent of page composition.
     func verifiedPlayback(requireAudible: Bool) async throws -> [String: Any] {
+        let browser = model.browser
+        let navigation = browser.navigationGeneration
         let initial = try await model.observation()
+        try Task.checkCancellation()
+        guard model.browser === browser, !browser.disposed, browser.navigationGeneration == navigation else { throw CancellationError() }
         try await Task.sleep(for: .milliseconds(1100))
         let later = try await model.observation()
-        let advanced = (later["currentTime"] as? Double ?? 0) > (initial["currentTime"] as? Double ?? 0) + 0.2
-        guard later["playing"] as? Bool == true, later["adPlaying"] as? Bool != true, advanced,
+        try Task.checkCancellation()
+        guard model.browser === browser, !browser.disposed, browser.navigationGeneration == navigation else { throw CancellationError() }
+        guard MusicPlayback.advances(from: initial, to: later, minimum: 0.2),
             !requireAudible || later["audible"] as? Bool == true
         else {
             throw AppError.message(
@@ -24,14 +29,22 @@ extension AgentController {
         }
         let revision = steeringRevision
         if let owner = model.requestPageID { try await model.prepareTaskSource(owner) }
+        let player = model.browser
         let before = try await model.observation()
+        try Task.checkCancellation()
+        guard revision == steeringRevision, model.browser === player else { throw CancellationError() }
         let queue = model.sideTasks.first { $0.id == model.browser.id }?.musicQueue
+        let op = operation == "toggle" ? (before["playing"] as? Bool == true ? "pause" : "play") : operation
+        if op == "play", nativeRequestActive, model.requestPageID == player.id, player.userPausedPlayback {
+            try player.authorizePlayback(requestedAt: requestStartedAt, origin: "requested_play")
+            await player.applyPlaybackPolicy()
+        }
         var action = input
         action["action"] = "media"
+        action["operation"] = op
         _ = try await dispatch("act", action)
         try Task.checkCancellation()
         var after = try await model.observation()
-        let op = operation == "toggle" ? (before["playing"] as? Bool == true ? "pause" : "play") : operation
         if ["play", "next", "previous"].contains(op) {
             after = try await verifiedPlayback(
                 requireAudible:

@@ -243,13 +243,13 @@ enum RequestCapability: String, CaseIterable {
     static let criteria: [String: String] = [
         "control":
             "Operate an existing task using its controls, including changing form input values, pause, resume, next, volume, repeat, refresh or restart. Preserve its method, source and layout.",
-        "music": "Find, replace or queue music, including a named song, genre or mood.",
+        "music": "Play, replace or queue a new music selection on YouTube or without a specified service.",
         "timer": "Start or control a countdown with a requested duration.",
         "calendar": "Create a calendar event or clarify its details.",
         "data": "Look up public records, structured facts, lists and comparisons using a public API, including when the human names the service. Prefer this for readings if the human does not require interacting with a specific webpage.",
         "workspace":
             "Create or transform a file, run a local calculation, or create or change the behavior or design of a tool, clock, form or task interface. Existing input/control changes belong to control.",
-        "browser": "Browse or operate a website or video, including unfamiliar webpage tasks.",
+        "browser": "Browse a website, search for versions without playing, or play a result on a named website. Preserve the requested service.",
         "answer": "Answer or explain without external lookup or changing any task.",
         "general": "Mixed, ambiguous or other requests needing a wider capability catalogue.",
     ]

@@ -31,6 +31,14 @@ def task_memory_response(body):
 
 
 def respond(path, body, headers):
+    if path.startswith('/api-wire/music-placement/'):
+        request = json.loads(body['messages'][-1]['content'])['request']
+        content = 'phonk' if request == '放点phonk' else ''
+        # The model picks the old card by title. The host owns the final destination.
+        placement = dict(layout='operate', context=['c0'], operationQuote=request, nextUse='act',
+                         musicContentQuote=content, members=[], sharedContent=True, method='none')
+        return 200, {'choices': [{'message': {'role': 'assistant', 'tool_calls': [
+            {'id': 'music_placement', 'type': 'function', 'function': {'name': 'place', 'arguments': json.dumps(placement)}}]}}]}
     if path.startswith('/api-wire/task-memory/'):
         return task_memory_response(body)
     if path.startswith('/api-wire/decision/'):

@@ -160,8 +160,9 @@
                 try await Task.sleep(for: .milliseconds(20))
             }
             try check(
-                model.sideTasks.first?.state["share"] == "45.00" && model.feedback?.kind == .failure,
-                "A calculation error preserves the last valid state and produces visible feedback")
+                model.sideTasks.first?.state["share"] == "45.00" && model.feedback == nil
+                    && model.messages.contains { $0.taskID == task.id && $0.issueSource == "data" },
+                "A calculation error preserves the last valid result and records the problem in its conversation")
             model.busy = true
             model.cardAction(task.id, action: "refine", value: "{\"amount\":\"100\",\"people\":\"5\"}")
             try check(

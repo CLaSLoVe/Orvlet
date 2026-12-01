@@ -155,17 +155,19 @@ extension AgentController {
             }
         }
         try authorizeTool(name)
+        guard let tool = AgentToolName(rawValue: name) else { throw AppError.message("Unknown action.") }
+        if tool.domain == .browser || model.requestPageID != nil { try await model.acquireBrowserForCommand() }
         if ["navigate", "observe", "act", "screenshot", "compose_ui", "reuse_ui", "reuse_saved_ui", "finish"].contains(
             name), let owner = model.requestPageID
         {
             try await model.prepareTaskSource(owner)
             preparedBrowser = true
         }
-        guard let tool = AgentToolName(rawValue: name) else { throw AppError.message("Unknown action.") }
+        try Task.checkCancellation()
+        guard revision == steeringRevision else { return ["superseded": true] }
         if name == "control_media" {
             return try await executeMediaControl(input)
         }
-        if tool.domain == .browser || model.requestPageID != nil { try await model.acquireBrowserForCommand() }
         switch tool.domain {
         case .data: return try await executeDataTool(name, input, revision: revision)
         case .workspace: return try await executeWorkspaceTool(name, input, revision: revision)

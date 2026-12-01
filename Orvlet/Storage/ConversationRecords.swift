@@ -19,6 +19,7 @@ struct ChatMessage: Codable, Identifiable {
     var editsInterface: Bool? = nil
     var issueSource: String? = nil
     var issueResource: UUID? = nil
+    var issueOperation: String? = nil
     var issueResolved: Bool? = nil
     var issuePromoted: Bool? = nil
     var pendingReminder: SavedReminder? = nil

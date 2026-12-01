@@ -10,7 +10,8 @@ extension AgentController {
                 throw AppError.message("Choose an available capability.")
             }
             loadedToolFamilies.insert(family)
-            var result: [String: Any] = ["tools": names.sorted()]
+            let available = offeredTools(for: requestIntent).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+            var result: [String: Any] = ["tools": names.intersection(available).sorted()]
             if family == "workspace" {
                 result["composition"] = "Use host form components by default. For each visual, put one aligned array per column key in state or return it from initialize. Do not generate scripts, SVG, HTML tables or CSS to draw host components. Prefer the minimum controls and outputs that fulfill this request."
             }

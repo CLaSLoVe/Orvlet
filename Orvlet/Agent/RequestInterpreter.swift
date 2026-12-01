@@ -68,10 +68,11 @@ extension AgentController {
         let reference = globalRouting ? nil : RequestRun.current?.conversationReference
         if prepared?.triage?.capability == .music, requestShape != .independent, requestShape != .dependent {
             if suggestedMusicSessionRole == .independent { return RequestIntent(kind: .general) }
-            let preferred = prepared?.triage?.target ?? reference
+            let inferred = model.sideTasks.first { $0.id == prepared?.triage?.target }
+            let preferred = reference ?? (inferred?.musicSessionRole == .independent ? inferred?.id : nil)
             if let player = model.reusableMusicSession(preferred: preferred, eligible: initial) {
                 var intent = RequestIntent(kind: .general, targetTaskID: player.id.uuidString)
-                intent.placement = .init(layout: .operate, members: [], context: [player.id], operationQuote: text)
+                intent.placement = .init(layout: .operate, members: [], context: [player.id], operationQuote: text, musicContentQuote: text)
                 return intent
             }
             // Music is a native playback activity. Without a player, start one rather
@@ -110,15 +111,28 @@ extension AgentController {
                 // An independently verified routing decision can still identify a session.
                 // Only recover an operation on a compatible session, never an inferred overwrite of a reading.
                 if let triage = prepared?.triage, triage.routeKnown, !triage.additionalInstance,
+                    requestShape != .independent, requestShape != .dependent, requestedDelivery != .answer,
                     !Self.explicitSeparateInstance(text), let card = retained.first(where: { $0.id == triage.target }),
-                    !Self.sessionOperations(card).isEmpty,
-                    (triage.capability == .music && card.isMusicSession || triage.capability == .control) {
-                    var recovered = RequestIntent(kind: .general, targetTaskID: card.id.uuidString)
-                    recovered.placement = .init(layout: .operate, members: [], context: [card.id], operationQuote: text)
-                    return recovered
+                    !Self.sessionOperations(card).isEmpty {
+                    let canOperate: Bool
+                    switch triage.capability {
+                    case .music: canOperate = card.isMusicSession
+                    case .control: canOperate = true
+                    case .data: canOperate = card.taskSurface?.apiData != nil
+                    case .workspace: canOperate = card.kind == .workspace && card.taskSurface?.apiData == nil
+                    default: canOperate = false
+                    }
+                    if canOperate {
+                        var recovered = RequestIntent(kind: .general, targetTaskID: card.id.uuidString)
+                        recovered.placement = .init(layout: .operate, members: [], context: [card.id], operationQuote: text)
+                        return recovered
+                    }
                 }
                 // A failed layout recommendation cannot authorize overwriting a retained result.
-                return RequestIntent(kind: .general, referenceTaskID: reference ?? inferred ?? retained.last?.id)
+                let additional = prepared?.triage?.additionalInstance == true || Self.explicitNewInstance(text)
+                let soleReference = additional && retained.count == 1 ? retained.first?.id : nil
+                let context = reference ?? prepared?.intent?.referenceTaskID ?? prepared?.triage?.referenceTaskID ?? inferred ?? soleReference
+                return RequestIntent(kind: .general, referenceTaskID: context)
             }
         }
         if requestShape == .independent { return RequestIntent(kind: .general) }
@@ -321,7 +335,7 @@ extension AgentController {
         if RequestRun.current?.resultIDs.isEmpty == false || !model.work.snapshot.artifacts.isEmpty { names.formUnion(["inspect_results","present_results","operate_result"]) }
         if RequestRun.current?.attachments.isEmpty == false { names.insert("write_document") }
         if comparisonCandidates.contains(where: { $0.taskSurface?.apiData != nil }) { names.insert("show_readings") }
-        if model.requestPageID != nil { names.formUnion(["observe", "compose_ui"]) }
+        if model.requestPageID != nil { names.formUnion(["observe", "navigate", "act", "control_media", "compose_ui"]) }
         if observations.hasSamples {
             if requestedDelivery != .answer { names.insert("build_data_tool") }
             names.insert("run_code")
@@ -343,10 +357,24 @@ extension AgentController {
             if task.taskSurface?.apiData != nil { names.insert("query_api") }
             if task.taskSurface != nil || task.kind == .timer { names.insert("control_task") }
             if task.kind == .web {
-                names.formUnion(["observe", "navigate", "control_media", "find_music"])
+                names.insert("find_music")
             }
         }
         for family in loadedToolFamilies { names.formUnion(Self.toolFamilies[family] ?? []) }
+        if model.requestPageID == nil, !model.sideTasks.contains(where: {
+            $0.kind == .web && $0.id.uuidString == intent.targetTaskID
+        }) { names.remove("control_media") }
+        if let id = model.requestPageID, !model.externalBrowser,
+            let page = model.liveBrowsers.first(where: { $0.id == id }), !page.loading,
+            page.lastState["documentReady"] as? String == "complete", page.lastState["hasMedia"] as? Bool == false,
+            page.lastState["mediaType"] as? String == nil,
+            model.sideTasks.first(where: { $0.id == id })?.musicQueue == nil {
+            names.remove("control_media")
+        }
+        if intent.placement?.musicContentQuote != nil && !operatedPage {
+            names.insert("find_music")
+            names.remove("control_media")
+        }
         if model.activeRequest?.owner == nil { names.subtract(["control_task", "manage_task"]) }
         // A direct source reading can later become a selectable or editable tool.
         // Presentation intent must not disable acquisition capabilities.
@@ -427,7 +455,7 @@ extension AgentController {
             "custom_layout": ["present_ui"],
             "workspace": ["write_document", "run_code", "present_ui", "control_task", "reuse_saved_ui", "manage_task"],
             "web": [
-                "navigate", "observe", "act", "screenshot", "compose_ui", "reuse_ui", "reuse_saved_ui", "history",
+                "navigate", "observe", "act", "control_media", "screenshot", "compose_ui", "reuse_ui", "reuse_saved_ui", "history",
                 "visibility",
             ],
             "music": ["find_music", "control_media", "observe"],

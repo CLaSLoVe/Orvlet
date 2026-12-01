@@ -40,6 +40,37 @@
             try StateMachineCheck.require(route.targetTaskID == player.id.uuidString && route.placement?.layout == .operate,
                 "A new song routes to the hidden paused player even when fast routing suggested a fresh card", &checks)
 
+            var olderMix = SideTask(kind: .web, title: "Phonk mix")
+            olderMix.musicSessionRole = .shared
+            olderMix.hidden = true
+            model.sideTasks.append(olderMix)
+            model.sideTasks[2].playing = true
+            let style = "放点phonk"
+            agent.preparedRequest = PreparedRequest(text: style,
+                triage: RequestTriage(capability: .music, target: olderMix.id, routeKnown: true), model: model)
+            let styleRoute = try await agent.understand(style, clarification: nil, key: nil, allowFast: false)
+            try StateMachineCheck.require(styleRoute.targetTaskID == player.id.uuidString,
+                "A style matching an older mix changes the current player's music", &checks)
+            var fixture = Endpoint(baseURL: "http://127.0.0.1:19244/api-wire/music-placement", model: "fixture")
+            fixture.options.authentication = .none
+            agent.requestEndpoint = fixture
+            for (request, expectedOwner) in [(style, player.id), ("继续播放旧的那个", olderMix.id)] {
+                let routed = try await agent.placeCards(request, cards: [olderMix, player], preferred: nil, key: "")
+                let tools = agent.offeredTools(for: routed).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+                try StateMachineCheck.require(routed.targetTaskID == expectedOwner.uuidString
+                    && tools.contains("find_music") && tools.contains("control_media") == (request != style),
+                    "Fallback placement distinguishes a new selection from resuming the named player: " + request, &checks)
+            }
+            agent.requestEndpoint = nil
+            model.beginAmbientRequest(style)
+            model.adoptRequestTask(.web(olderMix.id))
+            try agent.bindMusicRequest()
+            try StateMachineCheck.require(model.requestPageID == player.id && model.sideTasks.first(where: { $0.id == olderMix.id })?.hidden == true,
+                "A tentative match on a song title cannot reopen that older player for a new selection", &checks)
+            model.activeRequest = nil
+            model.sideTasks.removeAll { $0.id == olderMix.id }
+            model.sideTasks[2].playing = false
+
             agent.currentRequest = text
             let draft = UUID()
             let message = model.appendMessage(text, isUser: true, taskID: draft)

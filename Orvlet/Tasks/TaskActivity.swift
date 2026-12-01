@@ -20,6 +20,16 @@ enum TaskActivity: Equatable {
         if case .working = self { return true }
         return false
     }
+
+    var statusSymbol: String? {
+        switch self {
+        case .working, .queued: "hourglass"
+        case .succeeded: "checkmark"
+        case .stopped: "stop.fill"
+        case .needsInput: "bubble.left"
+        case .failed, .interfaceFailed, .stale: nil
+        }
+    }
 }
 
 struct TaskActivityReceipt {
@@ -59,36 +69,44 @@ enum TaskIssueSource: String {
 extension AppModel {
     /// Keep temporary failures in the task record. The caller promotes a failure
     /// only after recovery has finished and the person has an action to take.
-    func reportTaskIssue(_ id: UUID, source: TaskIssueSource, detail: String, requiresAttention: Bool = false) {
+    @discardableResult
+    func reportTaskIssue(
+        _ id: UUID, source: TaskIssueSource, detail: String, operation: String? = nil, requiresAttention: Bool = false
+    ) -> UUID? {
         let owners = taskIssueOwners(id)
+        var cue: UUID?
+        var resourceMessage: UUID?
         for owner in owners {
             let text = source.title + ": " + String(detail.prefix(2000))
             let previous = messages.lastIndex { $0.taskID == owner && ($0.issueResource ?? $0.taskID) == id
-                && $0.issueSource == source.rawValue && $0.issueResolved != true }
+                && $0.issueSource == source.rawValue && $0.issueOperation == operation && $0.issueResolved != true && $0.text == text }
             let index: Int
-            if let previous, messages[previous].text == text {
-                guard requiresAttention && messages[previous].issuePromoted != true else { continue }
+            if let previous {
                 index = previous
             } else {
                 appendMessage(text, isUser: false, taskID: owner)
                 index = messages.index(before: messages.endIndex)
                 messages[index].issueSource = source.rawValue
                 messages[index].issueResource = id
+                messages[index].issueOperation = operation
             }
-            if requiresAttention {
+            if owner == id { resourceMessage = messages[index].id }
+            if requiresAttention && messages[index].issuePromoted != true {
                 messages[index].issuePromoted = true
-                let messageID = messages[index].id
-                if !commandPanelVisible || conversationTaskID != owner { unreadReplyIDs.insert(messageID) }
-                presentCardReminder(owner, eventID: messageID, message: detail, persistence: .persistent, saveForRelaunch: true)
+                if work.view(owner)?.closed != true { cue = messages[index].id }
             }
         }
+        if let cue { playMessageCue(cue) }
+        return resourceMessage
     }
-    func resolveTaskIssue(_ id: UUID, source: TaskIssueSource) {
+    func resolveTaskIssue(_ id: UUID, source: TaskIssueSource, messageID: UUID? = nil, operation: String? = nil) {
         let owners = Set(taskIssueOwners(id))
         var resolved = Set<UUID>()
         for i in messages.indices where messages[i].taskID.map(owners.contains) == true
             && (messages[i].issueResource ?? messages[i].taskID) == id
-            && messages[i].issueSource == source.rawValue && messages[i].issueResolved != true {
+            && messages[i].issueSource == source.rawValue && messages[i].issueResolved != true
+            && (messageID == nil || messages[i].id == messageID)
+            && (operation == nil || messages[i].issueOperation == operation) {
             resolved.insert(messages[i].id)
             messages[i].issueResolved = true
         }
@@ -185,34 +203,28 @@ struct TaskActivityGlyph: View {
     var symbol: String? = nil
     var body: some View {
         Group {
-            if let activity = model.taskActivity(task) {
+            if let activity = model.taskActivity(task), let statusSymbol = activity.statusSymbol {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7).fill(model.accent.opacity(0.12))
                     if activity.isWorking && !model.motionReduced {
                         ProgressView().controlSize(.small).scaleEffect(0.75).frame(width: 16, height: 16)
                     } else {
-                        Image(
-                            systemName: activity.isWorking || activity == .queued
-                                ? "hourglass"
-                                : activity == .succeeded
-                                    ? "checkmark" : activity == .stopped ? "stop.fill" : "exclamationmark"
-                        )
+                        Image(systemName: statusSymbol)
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(model.accent)
                     }
                 }.frame(width: 20, height: 20)
-                    .accessibilityLabel(activity.label).help(
-                        activity == .interfaceFailed
-                            ? (task.interfaceIssue ?? activity.label)
-                            : activity == .stale ? (task.dataIssue ?? activity.label) : activity.label)
+                    .accessibilityLabel(activity.label).help(activity.label)
             } else {
                 CalmGlyph(symbol: symbol ?? task.symbol, accent: model.accent)
+                    .accessibilityLabel(task.title)
+                    .help(task.dataIssue ?? task.interfaceIssue ?? task.title)
             }
         }.animation(CalmMotion.animation(reduced: model.motionReduced), value: model.taskActivity(task))
     }
 }
 
 extension AppModel {
-    func checkModelConnections(notify: Bool = true) {
+    func checkModelConnections(notify: Bool = true, taskID: UUID? = nil) {
         guard !isLiveTest else { return }
         connectionCheckTask?.cancel()
         let connection = settings.mainConnection
@@ -247,9 +259,11 @@ extension AppModel {
                     guard !Task.isCancelled else { return }
                     mainServiceState = "unavailable"
                     if notify {
-                        showConnectionNotice(
-                            "The model connection isn't ready. Check Settings or try the connection again. "
-                                + error.localizedDescription)
+                        if error is ModelAccessError {
+                            reportModelAccessIssue(error)
+                        } else {
+                            deliverReply(error.localizedDescription, kind: .failure, taskID: taskID)
+                        }
                     }
                 }
             }

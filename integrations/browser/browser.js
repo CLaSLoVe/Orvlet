@@ -113,6 +113,13 @@
   };
   const readings = () => Object.fromEntries(readingBindings.map(b=>{let nodes;try{nodes=document.querySelectorAll(b.selector)}catch{return [b.key,'—']};return [b.key,nodes.length===1 ? readText(nodes[0]) || '—' : '—']}));
   const youtubePlayer = () => /(^|\.)youtube\.com$/.test(location.hostname) ? document.getElementById('movie_player') : null;
+  const unavailablePlayer = () => {
+    if (location.hostname !== 'www.bilibili.com') return '';
+    const player = document.getElementById('bilibili-player');
+    if (!player || !visible(player)) return '';
+    return /浏览器不支持\s*HTML5\s*播放器/i.test(player.innerText)
+      ? 'Unsupported format. Try Default browser in Settings.' : '';
+  };
   const state = () => {
     const m = media();
     const player = youtubePlayer();
@@ -131,7 +138,7 @@
       .filter(s => !s.type || m.canPlayType(s.type)).map(s => s.src).filter(s => /^https?:/.test(s)) : [];
     return {documentReady:document.readyState, reminderMusicGain, adPlaying, playbackFailed:!!playbackFailed,
       ...(!player && m && {activeMediaSource:m.currentSrc || m.src}), ...(alternatives.length && {alternativeMediaSources:alternatives}), title: (!adPlaying && navigator.mediaSession?.metadata?.title) || document.title, url: location.href, readings:readings(), mediaPrimary:!!m && ((visible(m) && (m.controls || m.tagName==='VIDEO')) || !!navigator.mediaSession?.metadata?.title),
-      playing: !!m && !m.paused && !ended && m.readyState >= 2, audible: !!m && !m.paused && !ended && !m.muted && m.volume > 0 && m.readyState >= 2, looping: m?.loop ?? false, muted: player?.isMuted?.() ?? m?.muted ?? false, readyState: m?.readyState ?? 0, mediaError: m?.error?.message || '', hasMedia: !!m && (!!m.currentSrc || !!m.srcObject || m.readyState >= 1), mediaType: m?.tagName.toLowerCase(),
+      playing: !!m && !m.paused && !ended && m.readyState >= 2, audible: !!m && !m.paused && !ended && !m.muted && m.volume > 0 && m.readyState >= 2, looping: m?.loop ?? false, muted: player?.isMuted?.() ?? m?.muted ?? false, readyState: m?.readyState ?? 0, mediaError: m ? m.error?.message || '' : unavailablePlayer(), hasMedia: !!m && (!!m.currentSrc || !!m.srcObject || m.readyState >= 1), mediaType: m?.tagName.toLowerCase(),
       width: m?.videoWidth || 0, height: m?.videoHeight || 0,
       interaction, hasCanvas: !!document.querySelector('canvas'), volume: player?.getVolume ? player.getVolume()/100 : m?.volume ?? 1,
       artist: navigator.mediaSession?.metadata?.artist || '',
@@ -152,16 +159,18 @@
     musicCandidates() {
       if (!['www.youtube.com','youtube.com','m.youtube.com'].includes(location.hostname)) return [];
       const seen = new Set(), results = [];
-      for (const row of document.querySelectorAll('ytd-video-renderer,ytd-compact-video-renderer,ytm-video-with-context-renderer')) {
-        if (row.closest('ytd-ad-slot-renderer,ytd-promoted-sparkles-web-renderer')) continue;
-        const link = row.querySelector('a#video-title,a[href*="/watch?v="]');
+      for (const row of document.querySelectorAll('ytd-video-renderer,ytd-compact-video-renderer,ytm-video-with-context-renderer,yt-lockup-view-model')) {
+        if (row.closest('ytd-ad-slot-renderer,ytd-promoted-sparkles-web-renderer,ytd-in-feed-ad-layout-renderer')) continue;
+        const heading = row.querySelector('#video-title,h3,[role="heading"]');
+        const link = heading?.closest('a[href*="/watch?v="]') || heading?.querySelector('a[href*="/watch?v="]')
+          || row.querySelector('a[href*="/watch?v="]');
         if (!link) continue;
         const id = new URL(link.href, location.href).searchParams.get('v');
-        const title = (link.getAttribute('title') || row.querySelector('#video-title,h3')?.textContent || link.textContent || '').trim();
+        const title = (link.getAttribute('title') || heading?.textContent || link.textContent || '').trim();
         if (!id || !/^[A-Za-z0-9_-]{11}$/.test(id) || !title || seen.has(id)) continue;
         seen.add(id);
         const clean = text => (text || '').trim().replace(/\s+/g,' ');
-        results.push({id,title:clean(title).slice(0,220),subtitle:clean(row.querySelector('ytd-channel-name a,#channel-name a,.ytm-badge-and-byline-item-byline')?.textContent).slice(0,100),durationLabel:clean(row.querySelector('ytd-thumbnail-overlay-time-status-renderer #text,.badge-shape-wiz__text')?.textContent).slice(0,30),verifiedArtist:!!row.querySelector('.badge-style-type-verified-artist,[aria-label="Official Artist Channel"],[aria-label="音乐人官方频道"],[aria-label="音樂人官方頻道"]'),isLive:!!row.querySelector('.badge-style-type-live-now,ytd-thumbnail-overlay-time-status-renderer[overlay-style="LIVE"]')});
+        results.push({id,title:clean(title).slice(0,220),subtitle:clean(row.querySelector('ytd-channel-name a,#channel-name a,.ytm-badge-and-byline-item-byline,a[href^="/@"],a[href^="/channel/"]')?.textContent).slice(0,100),durationLabel:clean(row.querySelector('ytd-thumbnail-overlay-time-status-renderer #text,.badge-shape-wiz__text,yt-thumbnail-badge-view-model .ytBadgeShapeText')?.textContent).slice(0,30),verifiedArtist:!!row.querySelector('.badge-style-type-verified-artist,[aria-label="Official Artist Channel"],[aria-label="音乐人官方频道"],[aria-label="音樂人官方頻道"]'),isLive:!!row.querySelector('.badge-style-type-live-now,ytd-thumbnail-overlay-time-status-renderer[overlay-style="LIVE"]')});
         if(results.length===12)break;
       }
       return results;
@@ -233,7 +242,7 @@
           if (!target) throw Error('Track control not found. Inspect the page again.');
           target.click(); return {ok:true};
         }
-        if (!m) throw Error('No controllable media on this page.');
+        if (!m) throw Error(unavailablePlayer() || 'No controllable media on this page.');
         if (a.operation === 'loop' || a.operation === 'unloop') {
           if (a.operation === 'loop' && (window.__orvletAds?.isAd?.() === true || player?.getVideoData?.()?.isLive === true || !Number.isFinite(m.duration) || m.duration <= 0)) throw Error('Looping is unavailable for this player or live stream. Playback was left unchanged.');
           m.loop = a.operation === 'loop';

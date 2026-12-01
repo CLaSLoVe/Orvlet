@@ -14,6 +14,80 @@ enum DecisionAPICheck {
         try check(!playback.contains(CalmVisualStyle.taskHierarchy) && generated.contains(CalmVisualStyle.taskHierarchy)
             && [playback, generated].allSatisfy { $0.components(separatedBy: language).count == 2 },
             "Loading a design capability adds the card contract to a music turn and preserves a single language preference")
+        let suite = "orvlet-playback-tools-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let model = AppModel(defaults: defaults)
+        model.isLiveTest = true
+        defer { model.browser.dispose(); defaults.removePersistentDomain(forName: suite) }
+        let agent = AgentController(model: model)
+        let source = BrowserController(model: model)
+        defer { source.dispose() }
+        model.parkedBrowsers[source.id] = source
+        let sourceTask = SideTask(id: source.id, kind: .web, title: "Search results")
+        model.sideTasks = [sourceTask]
+        let intent = RequestIntent(kind: .general)
+        func wireTools() throws -> Set<String> {
+            var endpoint = Endpoint(baseURL: "https://fixture.invalid/v1", model: "fixture")
+            endpoint.options.api = .responses
+            let body = try ModelWire.body(endpoint: endpoint, messages: [["role": "user", "content": "播放啊"]],
+                tools: agent.offeredTools(for: intent), reasoning: false, requiredTool: nil, budget: .standard)
+            return Set((body["tools"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String })
+        }
+        agent.loadedToolFamilies = ["web"]
+        try check(try !wireTools().contains("control_media"), "Opening web tools without a target cannot operate another card's player")
+        model.beginAmbientRequest("播放啊", taskID: source.id)
+        agent.activeTaskID = source.id
+        agent.loadedToolFamilies = []
+        source.lastState = ["url": "https://example.org/results", "documentReady": "complete", "hasMedia": false]
+        model.browser.lastState = ["url": "https://example.org/other", "documentReady": "complete", "hasMedia": true, "mediaType": "video"]
+        let onResults = try wireTools()
+        try check(onResults.isSuperset(of: ["act", "observe", "navigate"]) && !onResults.contains("control_media"),
+            "A playback follow-up on a search page can open a listed recording and cannot play an unrelated card")
+        let loaded = try await agent.executeWorkspaceTool("load_tools", ["family": "web"], revision: agent.steeringRevision)
+        let advertised = Set(loaded["tools"] as? [String] ?? [])
+        let offered = try wireTools()
+        try check(advertised == offered.intersection(AgentController.toolFamilies["web"]!) && !advertised.contains("control_media"),
+            "The discovery receipt lists only callable web tools for this page and model")
+        source.lastState["url"] = "https://example.org/recording"
+        source.lastState["mediaType"] = "video"
+        try check(try wireTools().contains("control_media"), "The opened recording can receive Play even before its first frame loads")
+        func finish(_ outcome: String) async throws -> [String: Any] {
+            try await agent.executeCompletionTool("finish", ["outcome": outcome, "reply": "Fixture"], revision: agent.steeringRevision)
+        }
+        model.activeRequest?.expectsPlayback = true
+        agent.taskControlReceipt = (source.id, "Earlier action")
+        for outcome in ["answer", "task_ready", "page_ready", "media_paused"] {
+            var rejected = false
+            do { _ = try await finish(outcome) }
+            catch let error as ToolArgumentError { rejected = error.path == "$.outcome" }
+            try check(rejected, "An unverified Play request cannot finish through " + outcome)
+        }
+        try check(try await finish("needs_input")["status"] as? String == "needs_clarification"
+            && agent.lastToolVerification?.needsInput == true, "A blocked playback choice can still ask for the missing selection")
+        model.activeRequest?.expectsPlayback = false
+        agent.taskControlReceipt = nil
+        try check(try await finish("answer")["answer"] as? Bool == true, "A question about the recording can finish without starting it")
+        var wrongPageRejected = false
+        do { _ = try await finish("media_paused") }
+        catch { wrongPageRejected = error.localizedDescription.contains("requested task") }
+        try check(wrongPageRejected, "A different open player cannot verify the requested task’s pause")
+        let browser = model.browser
+        browser.setUserPlaybackPaused(true, origin: "completion_check")
+        model.sideTasks = [SideTask(id: browser.id, kind: .web, title: "Search")]
+        model.beginAmbientRequest("Find recordings", taskID: browser.id)
+        agent.activeTaskID = browser.id
+        _ = try await browser.action(["action": "navigate", "url": "http://127.0.0.1:19244/fixture"])
+        try check(try await finish("page_ready")["verified"] as? Bool == true,
+            "A search-only request can finish on its source page")
+        _ = try await browser.evaluate("const a = document.querySelector('audio'); a.srcObject = new MediaStream(); a.pause(); true")
+        let pausedState = try await model.observation()
+        guard pausedState["hasMedia"] as? Bool == true, pausedState["playing"] as? Bool == false else {
+            throw AppError.message("Pause fixture did not settle: " + JSONText.encode(pausedState.filter {
+                ["url", "mediaType", "readyState", "hasMedia", "playing", "mediaError"].contains($0.key)
+            }))
+        }
+        try check(try await finish("media_paused")["verified"] as? Bool == true,
+            "A paused recording can finish with a verified pause without starting playback")
         var player = SideTask(kind: .web, title: "Night music")
         player.listening = true
         player.musicSessionRole = .shared

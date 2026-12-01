@@ -102,8 +102,7 @@ struct SideTask: Identifiable, Codable {
         case .timer: return "timer"
         case .calendar: return "calendar"
         case .workspace: return "square.grid.2x2"
-        case .result:
-            return ["Task failed", "Needs attention"].contains(status) ? "exclamationmark.circle" : "checkmark.circle"
+        case .result: return "text.bubble"
         }
     }
 

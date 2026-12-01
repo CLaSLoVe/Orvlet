@@ -57,6 +57,19 @@ extension AgentController {
             if unresolvedCalendar {
                 throw AppError.message("The calendar action is not verified. Do not claim it succeeded.")
             }
+            if requestIntent.playbackIntent == "pause" {
+                guard outcome == "media_paused" else {
+                    throw ToolArgumentError(path: "$.outcome", issue: "verify media_paused before completing a pause request")
+                }
+            } else if requestIntent.playbackIntent == "play" || model.activeRequest?.expectsPlayback == true,
+                !["media_playing", "video_playing"].contains(outcome) {
+                guard outcome == "task_ready", requestShape == .dependent, model.requestPageID == model.browser.id else {
+                    throw ToolArgumentError(path: "$.outcome", issue: "verify media_playing or video_playing before reporting playback")
+                }
+                _ = try await verifiedPlayback(requireAudible: false)
+                try Task.checkCancellation()
+                guard revision == steeringRevision else { return ["superseded": true] }
+            }
             if outcome == "answer" {
                 guard requestIntent.placement?.layout.usesExistingCard != true else {
                     throw ToolArgumentError(path: "$.outcome", issue: "a change to a selected card needs an actual control or management action and its receipt before reporting success")
@@ -117,16 +130,11 @@ extension AgentController {
                     "Verify the generated task with finish(task_ready), not a webpage or answer outcome.")
             }
 
-            if requestIntent.playbackIntent == "play", !["media_playing", "video_playing"].contains(outcome) {
-                throw AppError.message(
-                    "The human requested playback. Verify media_playing or video_playing; opening a page is not playback."
-                )
+            let mediaOutcome = ["media_playing", "video_playing", "media_paused"].contains(outcome)
+            if mediaOutcome, let owner = model.requestPageID, model.browser.id != owner {
+                throw AppError.message("Verify playback on the requested task’s page before finishing.")
             }
-            if requestIntent.playbackIntent == "pause", outcome != "media_paused" {
-                throw AppError.message("Verify media_paused before completing a pause request.")
-            }
-            if pendingSurface == nil, !interfaceAttempted,
-                ["media_playing", "video_playing", "media_paused"].contains(outcome)
+            if pendingSurface == nil, !interfaceAttempted, mediaOutcome
             {
                 pendingSurface = reusablePlan(try await model.observation())
             }

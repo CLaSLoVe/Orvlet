@@ -16,11 +16,10 @@ struct MusicRequest: Codable {
     let selection: Selection
     let placement: Placement
     var newPlayerQuote: String? = nil
-    static let schema: [String: Any] = [
-        "type": "object",
-        "description":
-            "Find and play requested music, or queue it for later. Use YouTube by default unless the human names another service. Omit for discussion, videos, other named services, playback controls, or visual changes. Preserve artist/title/version qualifiers in query. Song selects ONE version; style selects up to four distinct suitable tracks. next/append queue without interrupting current playback.",
-        "properties": [
+    @MainActor static let tool = ToolSchema.function(
+        "find_music",
+        "Play or queue a new music selection on YouTube. Use the shared player by default. Preserve the requested artist, title and version in query. Song selects one version; style selects up to four tracks. For a different requested service or an item already found on a website, use that page's observed links and player. A request to search or list versions alone does not start playback.",
+        [
             "newPlayerQuote": ["type": "string", "description": "Only when explicitly requesting a separate player: quote that instruction verbatim. Otherwise reuse the music session."],
             "query": ["type": "string"],
             "selection": ["type": "string", "enum": ["song", "style"]],
@@ -29,8 +28,7 @@ struct MusicRequest: Codable {
                 "description":
                     "replace starts the requested song/style NOW and prepares subsequent tracks. Use replace for switch/change to a style even when also asked to prepare more afterward. next/append ONLY when the human explicitly queues for later or preserves current playback.",
             ],
-        ], "required": ["query", "selection", "placement"],
-    ]
+        ], required: ["query", "selection", "placement"])
 }
 
 @MainActor
@@ -156,11 +154,9 @@ extension AgentController {
         let separate = RequestRun.current?.forceNewTask == true || newPlayerQuote != nil
         model.activeRequest?.musicSessionRole = separate ? .independent : .shared
         let player: SideTask?
-        if let owner, owner.isMusicSession, !separate {
-            player = owner
-        } else {
-            player = separate ? nil : model.reusableMusicSession(preferred: RequestRun.current?.conversationReference)
-        }
+        let preferred = context.submittedTaskID ?? RequestRun.current?.conversationReference
+            ?? (owner?.musicSessionRole == .independent ? owner?.id : nil)
+        player = separate ? nil : model.reusableMusicSession(preferred: preferred)
         if let player {
             if context.owner?.id != player.id {
                 if let ticket = interfaceTicket { model.taskRevisions.finish(ticket) }
@@ -245,16 +241,17 @@ extension AgentController {
             if model.sideTasks[i].musicSessionRole == nil {
                 model.sideTasks[i].musicSessionRole = model.activeRequest?.musicSessionRole ?? .shared
             }
-            model.sideTasks[i].musicQueue = MusicQueue(
-                current: model.sideTasks[i].musicQueue?.current,
-                upcoming: Array(tracks.dropFirst()), previous: model.sideTasks[i].musicQueue?.previous ?? [],
-                repeatOne: model.sideTasks[i].musicQueue?.repeatOne ?? false,
-                volume: model.sideTasks[i].musicQueue?.volume ?? 1, muted: model.sideTasks[i].musicQueue?.muted ?? false
-            )
+            var queue = model.sideTasks[i].musicQueue ?? MusicQueue()
+            let selectedIDs = Set(tracks.map(\.id))
+            queue.upcoming.removeAll { selectedIDs.contains($0.id) }
+            queue.append(Array(tracks.dropFirst()), next: true)
+            model.sideTasks[i].musicQueue = queue
         }
         operatedPage = true
         model.activity = "Starting music…"
-        do { try await model.playMusicTrack(tracks[0], id: id) } catch {
+        do { try await model.playMusicTrack(tracks[0], id: id, requestedAt: requestStartedAt) } catch is CancellationError {
+            throw CancellationError()
+        } catch {
             model.musicErrors[id] = error.localizedDescription
             throw error
         }

@@ -34,16 +34,57 @@ enum NativeChromiumCheck {
         var panel: NSPanel?
         func require(_ condition: Bool, _ label: String) throws { try StateMachineCheck.require(condition, label, &checks) }
         func settle() async throws { try await Task.sleep(for: .milliseconds(250)) }
+        let liveVideo = CommandLine.arguments.contains("--verify-live-video")
+        let report = URL(fileURLWithPath: liveVideo ? "/tmp/orvlet-native-video-checks.json" : "/tmp/orvlet-native-browser-checks.json")
         do {
             try require(NativeChromium.available && model.usesNativeBrowser, "Built-in uses the compiled native Chromium backend")
             try require(NSApp.windows.allSatisfy { !$0.isVisible }, "Native checks start without showing a window")
+            if liveVideo {
+                if let source = ProcessInfo.processInfo.environment["ORVLET_TEST_ADGUARD_DIR"] {
+                    try model.nativeExtensions.prepare(URL(fileURLWithPath: source))
+                    try model.nativeExtensions.install()
+                    let browser = model.browser
+                    let fixture = "http://127.0.0.1:19244/fixture"
+                    let probe = """
+                        (async () => {
+                            if (location.href !== '\(fixture)' || !(await fetch('/fixture')).ok) return null;
+                            try { await fetch('/pl/_ajax/ablck.php'); return false; }
+                            catch { return true; }
+                        })()
+                        """
+                    let blocked: Bool = try await browser.navigateReading(to: fixture, script: probe) { $0 as? Bool }
+                    try require(blocked, "AdGuard blocks the filtering fixture while ordinary requests succeed")
+                }
+                checks += try await checkLiveRecording(model, youtube: false)
+                checks += try await checkLiveRecording(model, youtube: true)
+                model.browser.dispose()
+                await model.nativeBrowserHost.shutdown()
+                try require(!activated, "Live video checks complete without activating Orvlet")
+                NativeChromium.stopApplication {
+                    try? JSONSerialization.data(withJSONObject: ["ok": !NativeChromium.running, "checks": checks]).write(to: report)
+                    exit(NativeChromium.running ? 1 : 0)
+                }
+                return
+            }
             model.settings.allowAgents = false
             model.settings.restoreLastSession = true
+            let emptyNative = model.browser
+            try model.prepareBrowserForNewTask()
+            try require(model.browser === emptyNative, "Preparing an empty native Chromium page keeps its browser identity")
+            model.settings.browserEngine = .systemBrowser
+            try model.prepareBrowserForNewTask()
+            try require(model.browser.systemPage?.host === model.systemBrowserHost,
+                "Selecting Default browser gives the next empty page the default browser host")
+            model.settings.browserEngine = .builtIn
+            try model.prepareBrowserForNewTask()
+            try require(model.browser.systemPage?.host === model.nativeBrowserHost,
+                "Returning to Built-in gives the next empty page the native Chromium host")
             let autoplay = CommandLine.arguments.contains("--verify-native-disabled")
             model.settings.resumePlaybackOnLaunch = autoplay
             let saved = SavedSession(url: "http://127.0.0.1:19244/fixture?native=one", title: "Saved recording",
                                      volume: 0.37, listening: true, wasPlaying: true)
             model.sessions.put(saved)
+            let resumeRequestDate = Date()
             model.start()
             let id: UUID
             if autoplay {
@@ -87,9 +128,14 @@ enum NativeChromiumCheck {
             try require(try await page.evaluate("Math.abs(document.querySelector('audio').volume - 0.37) < 0.01") as? Bool == true,
                 "Restoration preserves the saved media volume")
             guard let native = page.nativeBrowser else { throw AppError.message("Missing native Chromium view") }
+            guard let parking = native.view.window else { throw AppError.message("Missing native parking window") }
+            try require(!parking.isVisible, "A background page keeps its parking window ordered out")
             try require(!native.view.subviews.isEmpty, "A real Chromium child view is embedded in the app process")
             try require(try await page.evaluate("navigator.userAgent.includes('Chrome/')") as? Bool == true, "The built-in page runs Chromium")
             try require(model.nativeBrowserHost.root.path.contains("orvlet-native-"), "Native checks use an isolated profile")
+            try model.prepareBrowserForNewTask(destination: saved.url)
+            try require(model.browser === browser && browser.systemPage?.nativeBrowser === native,
+                "Reopening the same native URL reuses its live player and browser slot")
             let restarted = CommandLine.arguments.contains("--verify-native-persistence")
             let disabled = CommandLine.arguments.contains("--verify-native-disabled")
             let retained = CommandLine.arguments.contains("--verify-saved-logins")
@@ -155,15 +201,22 @@ enum NativeChromiumCheck {
                 browser.dispose()
                 await model.nativeBrowserHost.shutdown()
                 NativeChromium.stopApplication {
-                    try? JSONSerialization.data(withJSONObject: ["ok": !NativeChromium.running && !activated, "checks": checks]).write(to: URL(fileURLWithPath: "/tmp/orvlet-native-browser-checks.json"))
+                    try? JSONSerialization.data(withJSONObject: ["ok": !NativeChromium.running && !activated, "checks": checks]).write(to: report)
                     exit(NativeChromium.running || activated ? 1 : 0)
                 }
                 return
             }
             _ = try await page.evaluate("document.querySelector('audio').muted=true;true")
-            browser.setUserPlaybackPaused(false, origin: "native_check")
-            await browser.applyPlaybackPolicy()
-            let playing = try await browser.action(["action": "media", "operation": "play"])
+            if !restarted {
+                try await requestedPlay(model, id: id, receivedAt: resumeRequestDate)
+                try require(!browser.userPausedPlayback && model.playbackCoordinator.owner == id,
+                    "A chat Play request releases the hold installed while restoring its saved player")
+            } else {
+                browser.setUserPlaybackPaused(false, origin: "native_check")
+                await browser.applyPlaybackPolicy()
+                _ = try await browser.action(["action": "media", "operation": "play"])
+            }
+            let playing = try await browser.observe()
             try require(playing["playing"] as? Bool == true, "Muted local playback works while the native view is parked in the background")
             if !restarted {
                 checks += try await checkReminderAudio(model, page: page, owner: id)
@@ -171,6 +224,14 @@ enum NativeChromiumCheck {
             browser.setUserPlaybackPaused(true, origin: "native_check")
             await browser.applyPlaybackPolicy()
             try require(try await page.evaluate("document.querySelector('audio').paused") as? Bool == true, "Native playback respects the shared pause state")
+            if !restarted {
+                var superseded = false
+                do { try await requestedPlay(model, id: id, receivedAt: resumeRequestDate) }
+                catch is CancellationError { superseded = true }
+                let paused = try await page.evaluate("document.querySelector('audio').paused") as? Bool
+                try require(superseded && paused == true && browser.userPausedPlayback,
+                    "An earlier chat Play cannot undo a newer manual pause")
+            }
             _ = try await page.evaluate("""
                 document.body.innerHTML='<main style="padding:32px;font:18px system-ui;background:#faf9fe;color:#282631;height:1400px"><h1>Native Chromium</h1><input id="checkInput" aria-label="Message" style="width:240px;height:32px"><button id="checkButton" style="margin:16px;height:36px">Run</button><p id="result">Ready</p></main>';
                 document.getElementById('checkButton').onclick=e=>{document.getElementById('result').textContent='Clicked';window.realClick=e.isTrusted};true
@@ -202,15 +263,33 @@ enum NativeChromiumCheck {
             let viewport = NativeChromiumViewport(page: page, browser: native)
             viewport.frame = NSRect(x: 0, y: 0, width: 640, height: 420)
             viewport.presented = true
-            window.contentView = viewport
+            let content = NSView(frame: viewport.frame)
+            content.addSubview(viewport)
+            viewport.autoresizingMask = [.width, .height]
+            window.contentView = content
             window.orderBack(nil)
             viewport.layoutSubtreeIfNeeded()
             try await settle()
             try require(native.view.window === window, "Opening the page reparents the same live native view into Orvlet")
             try require(page.frame == nil, "Native presentation does not start a JPEG screencast")
+            let restoredSize = viewport.frame.size
+            let stationaryFrame = window.frame
+            var aligned = true
+            for step in 0..<40 {
+                let inset: CGFloat = step.isMultiple(of: 2) ? 1.5 : 0
+                viewport.setFrameSize(NSSize(width: restoredSize.width - inset, height: restoredSize.height - inset))
+                viewport.needsLayout = true
+                viewport.layoutSubtreeIfNeeded()
+                let drawn = native.view.convert(native.view.bounds, to: viewport)
+                let expected = NSRect(origin: viewport.bounds.origin, size: NSSize(
+                    width: ceil(viewport.bounds.width), height: ceil(viewport.bounds.height)))
+                if drawn != expected || native.view.bounds.size != expected.size { aligned = false }
+            }
+            try require(aligned && viewport.frame.size == restoredSize && window.frame == stationaryFrame,
+                        "Half-point layout changes keep the browser aligned to the top left and covering the viewport in whole points")
             let point = try await page.evaluate("(()=>{const r=document.getElementById('checkButton').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()") as! [String: Double]
-            let local = NSPoint(x: point["x"]!, y: native.view.bounds.height - point["y"]!)
-            let inWindow = native.view.convert(local, to: nil)
+            let local = NSPoint(x: point["x"]!, y: point["y"]!)
+            let inWindow = viewport.convert(local, to: nil)
             guard let hit = window.contentView?.hitTest(window.contentView!.convert(inWindow, from: nil)) else { throw AppError.message("Native hit testing found no content") }
             let began = ContinuousClock.now
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -250,7 +329,8 @@ enum NativeChromiumCheck {
             let initialFrame = window.frame
             for _ in 0..<5 {
                 viewport.presented = false; viewport.needsLayout = true; viewport.layoutSubtreeIfNeeded()
-                try require(native.view.window !== window, "Hiding parks the native view without disposing its page")
+                try require(native.view.window === parking && !parking.isVisible,
+                    "Returning to the card parks the page without showing a separate window")
                 viewport.presented = true; viewport.needsLayout = true; viewport.layoutSubtreeIfNeeded()
             }
             try require(window.frame == initialFrame && native.view.window === window, "Repeated page/card switches preserve the outer window size")
@@ -432,38 +512,198 @@ enum NativeChromiumCheck {
                 "A native page reconnects without an old connection failure closing its replacement")
             try require(try await other.evaluate("location.search.includes('native=reconnected')") as? Bool == true,
                 "The replacement native page remains responsive after a stale failure")
+            other.updateState(["url": "about:blank#orvlet-setup", "title": ""])
+            try require(other.currentURL?.query == "native=reconnected", "A temporary native tab cannot replace the saved task address")
+            otherPage.disconnectNativePage()
+            try await otherPage.ready()
+            for _ in 0..<60 {
+                if (try? await otherPage.evaluate("location.search")) as? String == "?native=reconnected" { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            try require(try await otherPage.evaluate("location.search") as? String == "?native=reconnected",
+                        "Reopening a disconnected page loads the original address without a second navigation command")
+            if !restarted {
+                let row = """
+                    <yt-lockup-view-model><a href="/watch?v=test1234567">2:10</a>
+                    <h3><a href="/watch?v=test1234567">Fixture song</a></h3><a href="/@artist">Artist</a></yt-lockup-view-model>
+                    """
+                try await serveWatchPage("<ytd-ad-slot-renderer>" + row.replacingOccurrences(of: "test1234567", with: "advert12345")
+                                         + "</ytd-ad-slot-renderer>" + row, on: otherPage)
+                let tracks: [MusicTrack] = try await other.navigateReading(to: "https://www.youtube.com/results?search_query=fixture",
+                    script: "window.__orvlet.musicCandidates()") { value in
+                    guard let rows = value as? [[String: Any]], !rows.isEmpty else { return nil }
+                    return try JSONDecoder().decode([MusicTrack].self, from: JSONSerialization.data(withJSONObject: rows))
+                }
+                try require(tracks.count == 1 && tracks[0].id == "test1234567" && tracks[0].title == "Fixture song"
+                            && tracks[0].subtitle == "Artist", "YouTube result cards supply the song and artist and skip sponsored rows")
+            }
+            if !restarted, let query = ProcessInfo.processInfo.environment["ORVLET_LIVE_MUSIC_QUERY"] {
+                let tracks = try await YouTubeDiscovery.search(query, model: model)
+                try require(!tracks.isEmpty, "The native background browser reads playable links from the live YouTube search")
+            }
             if restarted, let entry = store.entries.first {
                 try store.setEnabled(entry.id, false)
                 try store.setKeepLogins(true)
             }
             other.dispose()
             window.orderOut(nil)
+            if !restarted { checks += try await checkSongChange(model) }
             await model.nativeBrowserHost.shutdown()
             try require(!activated, "Native regression checks never activate Orvlet")
             NativeChromium.stopApplication {
                 do {
                     try require(!NativeChromium.running, "Native browser views and sandboxed helpers shut down cleanly")
                     try require(NSApp.windows.allSatisfy { !$0.isVisible }, "Native regression checks leave no visible windows")
-                    try JSONSerialization.data(withJSONObject: ["ok": true, "checks": checks]).write(to: URL(fileURLWithPath: "/tmp/orvlet-native-browser-checks.json"))
+                    try JSONSerialization.data(withJSONObject: ["ok": true, "checks": checks]).write(to: report)
                     exit(0)
                 } catch { exit(1) }
             }
         } catch {
             model.browser.dispose(); second?.dispose(); panel?.orderOut(nil)
             await model.nativeBrowserHost.shutdown()
-            try? JSONSerialization.data(withJSONObject: ["ok": false, "checks": checks, "error": error.localizedDescription]).write(to: URL(fileURLWithPath: "/tmp/orvlet-native-browser-checks.json"))
+            try? JSONSerialization.data(withJSONObject: ["ok": false, "checks": checks, "error": error.localizedDescription]).write(to: report)
             fputs("Native check failed: \(error.localizedDescription)\n", stderr)
             NativeChromium.stopApplication { exit(1) }
         }
     }
 
-    // Fulfill this task's navigation locally so the regression needs neither an ad impression nor a live account.
+    private static func requestedPlay(_ model: AppModel, id: UUID, receivedAt: Date) async throws {
+        let request = "Play this recording"
+        model.beginAmbientRequest(request, taskID: id)
+        defer { model.activeRequest = nil }
+        let agent = AgentController(model: model)
+        agent.activeTaskID = id
+        agent.currentRequest = request
+        agent.requestStartedAt = receivedAt
+        agent.nativeRequestActive = true
+        _ = try await agent.execute("control_media", ["operation": "play"])
+    }
+
+    // Each fixture owns its page until disposal. Fulfill navigation locally.
+    private static func serveWatchPage(_ markup: String, on page: SystemBrowserPage) async throws {
+        try await page.ready()
+        guard let client = page.client else { throw AppError.message("Missing fixture connection") }
+        let previous = client.event
+        client.event = { [weak client] method, params in
+            guard method == "Fetch.requestPaused", let id = params["requestId"] as? String else {
+                previous?(method, params)
+                return
+            }
+            let body = params["resourceType"] as? String == "Document" ? markup : ""
+            Task {
+                _ = try? await client?.call("Fetch.fulfillRequest", ["requestId": id, "responseCode": 200,
+                    "responseHeaders": [["name":"Content-Type","value":"text/html; charset=utf-8"]],
+                    "body": Data(body.utf8).base64EncodedString()])
+            }
+        }
+        _ = try await client.call("Fetch.enable", ["patterns": [["urlPattern": "*"]]])
+    }
+
+    private static func checkLiveRecording(_ model: AppModel, youtube: Bool) async throws -> [String] {
+        let browser = BrowserController(model: model)
+        model.parkedBrowsers[browser.id] = browser
+        defer { model.parkedBrowsers[browser.id] = nil; browser.dispose() }
+        var checks: [String] = []
+        let title = youtube ? "Me at the zoo" : "DREAM FUNK"
+        let id = youtube ? "jNQXAC9IVRw" : "BV18EcezwEZc"
+        let duration = youtube ? 19.0 : 97.0
+        let url = youtube ? "https://www.youtube.com/watch?v=" + id : "https://www.bilibili.com/zh-Hans/video/" + id + "/"
+        browser.setUserPlaybackPaused(true, origin: "live_codec_check")
+        _ = try await browser.action(["action": "navigate", "url": url])
+        let sample = """
+            (() => {
+                const v = document.querySelector('video,bwp-video');
+                const player = document.querySelector('#movie_player');
+                return {title: document.title, page: location.pathname + location.search, time: v?.currentTime || 0,
+                    recording: player?.getVideoData?.().video_id || '',
+                    error: player?.getPlayerResponse?.()?.playabilityStatus?.reason || document.querySelector('.ytp-error-content-wrap')?.innerText?.slice(0,200) || '',
+                    h264: MediaSource.isTypeSupported('video/mp4;codecs="avc1.42E01E"'),
+                    aac: MediaSource.isTypeSupported('audio/mp4;codecs="mp4a.40.2"'),
+                    duration: v?.duration || 0, width: v?.videoWidth || 0, height: v?.videoHeight || 0,
+                    frames: v?.getVideoPlaybackQuality?.().totalVideoFrames || v?.webkitDecodedFrameCount || 0,
+                    audioBytes: v?.webkitAudioDecodedByteCount || 0, ready: v?.readyState || 0,
+                    unsupported: !!document.getElementById('bilibili-player')?.innerText.includes('不支持 HTML5'),
+                    ad: window.__orvlet?.state().adPlaying === true, paused: v?.paused ?? true};
+            })()
+            """
+        func read() async throws -> [String: Any] { try await browser.evaluate(sample) as? [String: Any] ?? [:] }
+        let deadline = Date().addingTimeInterval(45)
+        var page = try await read()
+        while (page["ready"] as? Int ?? 0) < 2 && Date() < deadline {
+            if page["unsupported"] as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(300))
+            page = try await read()
+        }
+        print(title, "loaded", JSONText.encode(page))
+        try StateMachineCheck.require(browser.systemPage?.nativeBrowser != nil
+            && page["h264"] as? Bool == true && page["aac"] as? Bool == true
+            && (page["page"] as? String)?.contains(id) == true
+            && (!youtube || page["recording"] as? String == id)
+            && (page["title"] as? String)?.localizedCaseInsensitiveContains(title) == true
+            && abs((page["duration"] as? Double ?? 0) - duration) < 2 && (page["width"] as? Int ?? 0) > 0,
+            title + " loads the original recording in built-in Chromium with H.264 and AAC support", &checks)
+        browser.setUserPlaybackPaused(false, origin: "live_codec_check")
+        await browser.applyPlaybackPolicy()
+        _ = try await browser.action(["action":"media", "operation":"play"])
+        let first = try await read()
+        try await Task.sleep(for: .seconds(3))
+        let last = try await read()
+        print(title, "playback", JSONText.encode(first), JSONText.encode(last))
+        try StateMachineCheck.require(last["paused"] as? Bool == false && last["ad"] as? Bool == false
+            && last["page"] as? String == first["page"] as? String
+            && (last["time"] as? Double ?? 0) - (first["time"] as? Double ?? 0) > 1
+            && (last["frames"] as? Int ?? 0) > (first["frames"] as? Int ?? 0)
+            && (last["audioBytes"] as? Int ?? 0) > (first["audioBytes"] as? Int ?? 0),
+            title + " decodes both audio and advancing video frames on the original page", &checks)
+        _ = try await browser.action(["action":"media", "operation":"pause"])
+        let paused = try await read()
+        try StateMachineCheck.require(paused["paused"] as? Bool == true, "Orvlet pauses " + title, &checks)
+        return checks
+    }
+
+    private static func checkSongChange(_ model: AppModel) async throws -> [String] {
+        let browser = model.browser
+        defer { browser.dispose() }
+        guard let page = browser.systemPage else { throw AppError.message("Missing native player") }
+        let (tone, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:19244/short-tone.wav")!)
+        try await serveWatchPage("<title>Fixture song</title><div id='movie_player'><audio muted controls preload='auto' src='data:audio/wav;base64," + tone.base64EncodedString() + "'></audio></div>", on: page)
+        let old = MusicTrack(id: "orvlet-old1", title: "Earlier song")
+        let queued = MusicTrack(id: "orvlet-next", title: "Up next")
+        let song = MusicTrack(id: "orvlet-new1", title: "New song", searchQuery: "New song", styleSelection: false)
+        model.playbackSources.verified(song, for: song)
+        var player = SideTask(id: browser.id, kind: .web, title: old.title)
+        player.musicSessionRole = .shared
+        player.listening = true
+        player.musicQueue = MusicQueue(upcoming: [queued], volume: 0, muted: true)
+        model.sideTasks = [player]
+        try await model.playMusicTrack(old, id: player.id)
+        try await model.performMusicControl(player.id, operation: "pause")
+
+        let request = "Play New song"
+        model.beginAmbientRequest(request)
+        defer { model.activeRequest = nil }
+        let agent = AgentController(model: model)
+        agent.currentRequest = request
+        agent.nativeRequestActive = true
+        var endpoint = Endpoint()
+        endpoint.options.authentication = .none
+        agent.requestConnection = ModelConnection(endpoint: endpoint, keyAccount: "unused")
+        _ = try await agent.execute("find_music", ["query": song.title, "selection": "song", "placement": "replace"])
+        let state = MusicPlayback(try await agent.verifiedPlayback(requireAudible: false))
+        let queue = model.sideTasks.first { $0.id == player.id }?.musicQueue
+        var checks: [String] = []
+        try StateMachineCheck.require(model.requestPageID == player.id && model.browser === browser
+            && model.sideTasks.filter(\.isMusicSession).map(\.id) == [player.id]
+            && state.playing && state.muted && state.videoID == song.id
+            && queue?.current?.id == song.id && queue?.previous.last?.id == old.id && queue?.upcoming.map(\.id) == [queued.id],
+            "A new song advances muted in the same paused player, retaining the previous song and Up next", &checks)
+        return checks
+    }
+
     private static func checkYouTubeAdSkipping(_ model: AppModel) async throws -> [String] {
         let browser = BrowserController(model: model)
         defer { browser.dispose() }
         guard let page = browser.systemPage else { throw AppError.message("Missing native player") }
-        try await page.ready()
-        guard let client = page.client else { throw AppError.message("Missing fixture connection") }
         let markup = """
             <title>Chillhop Café</title><div id="movie_player" class="html5-video-player ad-showing">
             <video></video><button class="ytp-skip-ad-button" disabled onclick="wrong++">Wait</button>
@@ -474,21 +714,7 @@ enum NativeChromiumCheck {
             Object.defineProperty(document.querySelector('video'),'paused',{get:()=>!playingAd});
             </script>
             """
-        let previous = client.event
-        defer { client.event = previous }
-        client.event = { method, params in
-            guard method == "Fetch.requestPaused", let id = params["requestId"] as? String else {
-                previous?(method, params)
-                return
-            }
-            let body = params["resourceType"] as? String == "Document" ? markup : ""
-            Task {
-                _ = try? await client.call("Fetch.fulfillRequest", ["requestId": id, "responseCode": 200,
-                    "responseHeaders": [["name":"Content-Type","value":"text/html; charset=utf-8"]],
-                    "body": Data(body.utf8).base64EncodedString()])
-            }
-        }
-        _ = try await client.call("Fetch.enable", ["patterns": [["urlPattern": "*"]]])
+        try await serveWatchPage(markup, on: page)
         try await page.navigate("https://www.youtube.com/watch?v=orvlet-fixture")
         var checks: [String] = []
         func expect(_ expression: String, _ label: String) async throws {

@@ -59,6 +59,8 @@ extension AgentController {
                 ownCurrentPage()
                 if requestIntent.requiresFreshData && !freshSourceLoaded {
                     let page = try await model.performBrowserAction(["action": "reload", "fresh": true])
+                    try Task.checkCancellation()
+                    guard revision == steeringRevision else { return ["superseded": true] }
                     freshSourceLoaded = true
                     return context(page)
                 }
@@ -145,9 +147,13 @@ extension AgentController {
                 }
             }
             let actionResult = try await model.performBrowserAction(input)
+            try Task.checkCancellation()
+            guard revision == steeringRevision else { return ["superseded": true] }
             if input["action"] as? String == "reload" { freshSourceLoaded = true }
             if actionResult["playbackDeferred"] as? Bool == true { return context(actionResult) }
             let page = try await (model.externalBrowser ? model.observation() : model.browser.settledObservation())
+            try Task.checkCancellation()
+            guard revision == steeringRevision else { return ["superseded": true] }
             if requestIntent.playbackIntent == "play"
                 || (input["action"] as? String == "media"
                     && ["play", "toggle"].contains(input["operation"] as? String ?? "")),
@@ -219,15 +225,22 @@ extension AgentController {
 
     private func recoverMusicSearch(_ request: MusicRequest) async throws -> [String: Any] {
         guard request.placement == .replace else { throw MusicSelectionUnavailable() }
+        let revision = steeringRevision
         if let owner = model.requestPageID {
-            try await model.prepareTaskSource(owner)
+            try await model.prepareTaskSource(owner, replacingMedia: true)
             preparedBrowser = true
         }
         var search = URLComponents(string: "https://www.youtube.com/results")!
         search.queryItems = [URLQueryItem(name: "search_query", value: request.query)]
         Diagnostics.record("music_search_fallback")
         var result = try await executeBrowserTool(
-            "navigate", ["url": search.url!.absoluteString], revision: steeringRevision)
+            "navigate", ["url": search.url!.absoluteString], revision: revision)
+        try Task.checkCancellation()
+        guard revision == steeringRevision, model.requestPageID == model.browser.id else { throw CancellationError() }
+        if model.browser.userPausedPlayback {
+            try model.browser.authorizePlayback(requestedAt: requestStartedAt, origin: "music_selection")
+            await model.browser.applyPlaybackPolicy()
+        }
         result["next_step"] =
             "The initial music selection was inconclusive. Inspect real search results, refine if needed, and verify playback. Matching music radio is valid for a general style. Preserve the artist/title/version constraints."
         return result

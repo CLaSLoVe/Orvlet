@@ -127,9 +127,9 @@ static std::vector<char*> chromiumArguments;
   NSView* native=(__bridge NSView*)host->get_window_handle(host);
   native.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
   host->base.release(&host->base);
-  // An owned nonactivating parking panel stays outside every desktop display.
-  // Moving this view into Orvlet gives the user the same native renderer.
-  [_parking orderBack:nil];
+  // AppKit can move offscreen windows onto a display when its layout changes.
+  // Keep the parking panel ordered out while it hosts the live renderer.
+  [_parking orderOut:nil];
   return self;
 }
 - (cef_life_span_handler_t*)lifeHandler{_life->api.base.add_ref(&_life->api.base);return &_life->api;}

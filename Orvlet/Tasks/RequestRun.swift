@@ -37,8 +37,25 @@ final class RequestRun {
     var intent = ""
     var streamText = ""
     var activity = ""
+    var preparationLabel: String {
+        switch activity {
+        case "Reading page…": return "Reading…"
+        case "Opening page…": return "Opening…"
+        case "Building controls…": return "Preparing view…"
+        case "Stopping…": return "Stopping…"
+        default: return "Preparing…"
+        }
+    }
     var failed = false
     var stopping = false
+    var completion: (goal: WorkGoal.Status, activity: TaskActivity?, draftStatus: String) {
+        if stopping || Task.isCancelled { return (.stopped, .stopped, "Stopped") }
+        if agent.replyKind == .authorization { return (.waiting, nil, "Waiting for model") }
+        if failed || agent.replyKind == .failure { return (.partial, .failed, "Needs attention") }
+        if agent.replyKind == .needsInput { return (.waiting, .needsInput, "Waiting for reply") }
+        if awaitingPresentation { return (.partial, .interfaceFailed, "View not updated") }
+        return (.completed, .succeeded, "Done")
+    }
     var job: Task<Void, Never>?
     init(model: AppModel, forceNewTask: Bool = false) {
         self.model = model

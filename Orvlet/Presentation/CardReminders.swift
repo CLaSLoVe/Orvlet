@@ -55,12 +55,16 @@ extension AppModel {
 
     @discardableResult
     func notifyFromGeneratedCard(_ id: UUID, message: String, intensity: ReminderIntensity = .standard,
-                                 persistence: ReminderPersistence = .brief, condition: SavedReminderCondition? = nil) -> UUID? {
+                                 delivery: ReminderDelivery = .brief, condition: SavedReminderCondition? = nil) -> UUID? {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, listedTasks.contains(where: { $0.id == id }) else { return nil }
         let event = appendMessage(text, isUser: false, taskID: id)
+        if delivery == .soundOnly {
+            playMessageCue(event)
+            return event
+        }
         if !commandPanelVisible || conversationTaskID != id { unreadReplyIDs.insert(event) }
-        presentCardReminder(id, eventID: event, message: text, intensity: intensity, persistence: persistence,
+        presentCardReminder(id, eventID: event, message: text, intensity: intensity, persistence: delivery.persistence,
                             destination: .card, saveForRelaunch: true, condition: condition)
         return event
     }
@@ -94,7 +98,8 @@ extension AppModel {
         for index in messages.indices {
             let message = messages[index]
             guard let pending = message.pendingReminder, let owner = message.taskID else { continue }
-            guard work.view(owner)?.closed != true,
+            // Older builds saved ordinary failure replies as pending conversation alarms.
+            guard pending.destination != .conversation, work.view(owner)?.closed != true,
                   pending.condition.map({ cardReminderValues[owner]?.reconnect($0, eventID: message.id) == true }) ?? true else {
                 messages[index].pendingReminder = nil
                 unreadReplyIDs.remove(message.id)

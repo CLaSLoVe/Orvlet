@@ -35,7 +35,6 @@ final class AppModel: ObservableObject {
     var readinessTask: Task<Void, Never>?
     var readinessRecheckPending = false
     var readinessPromptPending = false
-    var setupDismissed = false
     var onSetup: (() -> Void)?
     var onSetupModels: (() -> Void)?
     @Published var settingsTabRequested: Int?
@@ -151,6 +150,10 @@ final class AppModel: ObservableObject {
         return FileManager.default.temporaryDirectory.appendingPathComponent("orvlet-native-test-" + UUID().uuidString)
     }
     var usesNativeBrowser: Bool { NativeChromium.enabled && settings.browserEngine == .builtIn }
+    var configuredBrowserHost: SystemBrowserHost? {
+        if usesNativeBrowser { return nativeBrowserHost }
+        return settings.browserEngine == .systemBrowser ? systemBrowserHost : nil
+    }
     var workJobTokens: [UUID: UUID] = [:]
     var workJobs: [UUID: Task<Void, Never>] = [:]
     var journalQueue: [UUID: (generation: UUID, tail: UUID, job: Task<Void, Never>)] = [:]
@@ -323,13 +326,13 @@ final class AppModel: ObservableObject {
         stackAttentionTask?.cancel()
         stackAttentionTask = nil
         if stackNeedsAttention {
-            stackDimmed = false
+            if stackDimmed { stackDimmed = false }
             return
         }
         guard !stackDimmed else { return }
         stackAttentionTask = Task { [weak self] in
             do {
-                try await Task.sleep(for: .seconds(3))
+                try await Task.sleep(for: .milliseconds(500))
                 guard let self, !self.stackNeedsAttention else { return }
                 self.stackDimmed = true
                 self.taskRanking.schedule()
@@ -360,9 +363,18 @@ final class AppModel: ObservableObject {
     var accent: Color { settings.theme.color }
     var lastObservation: [String: Any] = [:]
     var trackTitle: String { webTitle.isEmpty ? "Orvlet" : webTitle }
-    var compactSize: NSSize {
+    var fullCompactSize: NSSize {
         settings.compactLayout == .vertical
             ? NSSize(width: 136, height: 40 + 38 * ambientTasks.count) : NSSize(width: microWidth, height: 44)
+    }
+    var compactSize: NSSize {
+        let full = fullCompactSize
+        guard stackDimmed else { return full }
+        guard !ambientTasks.isEmpty else { return NSSize(width: 48, height: 30) }
+        if ambientTasks.count == 1 { return NSSize(width: 120, height: 34) }
+        return settings.compactLayout == .vertical
+            ? NSSize(width: full.width, height: full.height - 32)
+            : NSSize(width: full.width - 90, height: full.height)
     }
     var windowSize: NSSize {
         if collapsed { return compactSize }
@@ -493,7 +505,8 @@ final class AppModel: ObservableObject {
             MusicTrack.videoID(task.sourceURL ?? "") != nil
         {
             // Model tools and card controls must traverse the same queue, not YouTube recommendations.
-            try await performMusicControl(task.id, operation: operation)
+            try await performMusicControl(task.id, operation: operation,
+                requestedAt: agent.nativeRequestActive ? agent.requestStartedAt : Date())
             return try await browser.observe()
         }
         return try await browser.action(input)

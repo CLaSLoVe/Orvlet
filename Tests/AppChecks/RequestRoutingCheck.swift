@@ -3,6 +3,80 @@
 
     @MainActor
     enum RequestRoutingCheck {
+        static func editableToolRouting() async throws -> [String] {
+            let suite = "orvlet-editable-routing-" + UUID().uuidString
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let model = AppModel(defaults: defaults)
+            model.isLiveTest = true
+            defer { model.browser.dispose() }
+            let markup = CardMarkup(html: "<input data-field='amount' aria-label='Amount'><button data-action='convert'>Convert</button>", css: "")
+            let surface = TaskSurface(title: "Converter", markup: markup, fields: ["amount"],
+                actions: [.init(id: "convert", kind: .code, code: "return {state: input}")], state: ["amount": "old-private-value"])
+            var tool = SideTask(kind: .workspace, title: "Converter")
+            tool.taskSurface = surface
+            var other = SideTask(kind: .workspace, title: "Second converter")
+            other.taskSurface = surface
+            var fixed = SideTask(kind: .workspace, title: "Saved conversion")
+            fixed.taskSurface = surface
+            fixed.taskSurface?.markup = CardMarkup(html: "<output>10</output>", css: "")
+            model.sideTasks = [tool, other, fixed]
+            let input = "Convert 42 instead"
+            let routes = JevRequestTriage.request(text: input, candidates: model.sideTasks, explicit: nil)
+            let candidates = routes.state["candidates"] as? [[String: Any]] ?? []
+            var checks = [String]()
+            try StateMachineCheck.require(candidates.first?["operations"] as? [String] == ["convert", "change Amount"]
+                && candidates.last?["operations"] == nil && !JSONText.encode(routes.state).contains("old-private-value")
+                && AgentController.placementContext(tool)["operations"] == "convert, change Amount",
+                "Both routers see the converter's editable input without sending its saved value or treating a snapshot as editable", &checks)
+            let defaultsByID = JevRequestTriage.continuationDefaults(model.sideTasks, preferred: other.id)
+            try StateMachineCheck.require(defaultsByID[tool.id] == tool.id && defaultsByID[other.id] == other.id,
+                "Separately retained tools built from the same recipe keep distinct routing identities", &checks)
+            for (target, independent, expectedOwner) in [(tool.id, false, tool.id as UUID?), (other.id, true, nil), (fixed.id, false, nil)] {
+                let agent = AgentController(model: model)
+                // A missing placement endpoint exercises recovery without contacting a service.
+                agent.requestEndpoint = Endpoint()
+                agent.preparedRequest = PreparedRequest(text: input,
+                    triage: RequestTriage(capability: .workspace, target: target, routeKnown: true, additionalInstance: independent),
+                    model: model)
+                let route = try await agent.understand(input, clarification: nil, key: "", allowFast: false)
+                try StateMachineCheck.require(route.targetTaskID == expectedOwner?.uuidString,
+                    "Placement fallback " + (expectedOwner == nil ? "preserves " : "reuses ") + model.sideTasks.first(where: { $0.id == target })!.title, &checks)
+            }
+            model.beginAmbientRequest("Play the first source")
+            let redirected = model.agent
+            model.activeRequest?.expectsPlayback = true
+            redirected.freshSourceLoaded = true
+            redirected.steer("Check the current rate instead")
+            _ = redirected.recovery.record("read_value", ["url":"https://fixture.invalid/rate"])
+            var refusedOldReading = false
+            do {
+                _ = try await redirected.executeWorkspaceTool("present_ui", ["title":"Current rate"],
+                    revision: redirected.steeringRevision)
+            } catch {
+                refusedOldReading = error.localizedDescription.contains("external reading is still unverified")
+            }
+            try StateMachineCheck.require(model.activeRequest?.expectsPlayback == false && refusedOldReading,
+                "A redirected request drops the old playback requirement and cannot report a fresh reading using the previous source", &checks)
+            model.finishAmbientRequest()
+            let router = AgentController(model: model)
+            router.requestEndpoint = Endpoint()
+            let another = "再开一个换算工具"
+            let packet = PreparedRequest(text: another, triage: RequestTriage(capability: .workspace,
+                routeKnown: true, additionalInstance: true, referenceTaskID: tool.id), model: model)
+            router.preparedRequest = packet
+            let extra = try await router.understand(another, clarification: nil, key: "", allowFast: false)
+            try StateMachineCheck.require(extra.targetTaskID == nil && extra.referenceTaskID == tool.id,
+                "When placement is unavailable, a separate instance keeps the identified source even with other cards on the shelf", &checks)
+            let independent = try await router.understand("明天会下雨吗", clarification: nil, key: "", allowFast: false)
+            try StateMachineCheck.require(independent.targetTaskID == nil && independent.referenceTaskID == nil,
+                "An unrelated request never inherits the last shelf item after a placement failure", &checks)
+            model.sideTasks[0].sourceURL = "https://example.org/replaced"
+            try StateMachineCheck.require(!packet.usable(text: another, explicit: nil, model: model),
+                "A queued follow-up discards its route when its read-only source has changed", &checks)
+            return checks
+        }
+
         static func run() async throws -> [String] {
             var checks: [String] = []
             func check(_ ok: Bool, _ label: String) throws {
@@ -261,8 +335,8 @@
             try check(model.stackOpacity == 1 && model.hasUnreadReply, "Unread feedback wakes the dimmed stack")
             model.deliverReply("Simulated permission failure", kind: .failure)
             try check(
-                model.feedback?.kind == .failure && model.messages.count == 2,
-                "A new result replaces the visible receipt while retaining both messages")
+                model.feedback?.text == question && model.messages.count == 2 && shows == 1,
+                "A routine failure stays in its conversation and leaves the existing clarification visible")
             model.dismissFeedback()
             try check(
                 model.feedback == nil && model.shellContentSize == nil && model.hasUnreadReply,

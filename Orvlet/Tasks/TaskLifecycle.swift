@@ -21,6 +21,7 @@ struct TaskRequestContext {
     var placeholderID: UUID?
     var owner: Owner?
     var browserResourceID: UUID?
+    var pageID: UUID? { browserResourceID ?? (owner?.kind == .web ? owner?.id : nil) }
     var expectsPlayback = false
     var musicSessionRole: MusicSessionRole?
     var presentationFailure: String?
@@ -71,9 +72,7 @@ extension AppModel {
     }
     // Read-only projections keep rendering code simple; mutations belong here.
     var requestCardID: UUID? { activeRequest?.placeholderID }
-    var requestPageID: UUID? {
-        activeRequest?.browserResourceID ?? (activeRequest?.owner?.kind == .web ? activeRequest?.owner?.id : nil)
-    }
+    var requestPageID: UUID? { activeRequest?.pageID }
     var requestTaskID: UUID? {
         activeRequest?.owner?.kind != .web ? activeRequest?.owner?.id : nil
     }

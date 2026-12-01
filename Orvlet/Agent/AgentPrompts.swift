@@ -29,7 +29,7 @@ enum AgentPrompts {
     }
 
     static let activityOwnership = """
-        Resolve shorthand from the prior activity. A player, list or editable tool keeps its identity when its content or input changes. Create another instance when the person asks to keep or control it separately. Independently tracked readings belong to their subjects; prefer an exact subject match over recency. Treat a comparison or steps toward one result as one activity. When only grouping is uncertain, preserve retained results and proceed.
+        Resolve shorthand from the prior activity. Use the existing activity when its controls accept the requested input or content. A new amount for a converter, an item for a list, or a track for a shared player belongs to that tool. A matching old value alone does not identify a card. Create another instance when the person asks to keep or control it separately. Independently tracked readings belong to their subjects; prefer an exact subject match over recency. Treat a comparison or steps toward one result as one activity. When only grouping is uncertain, preserve retained results and proceed.
         """
     #if DEBUG
         // Historical prompts for frozen experiment fixtures; never used by production execution.

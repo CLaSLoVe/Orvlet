@@ -140,7 +140,8 @@
                 model.failAmbientRequest("Source unavailable")
                 model.deliverReply("Source unavailable", kind: .failure)
                 try check(
-                    model.messages.last?.taskID == failedID && model.feedback?.taskID == failedID,
+                    model.messages.last?.taskID == failedID && model.messages.last?.text == "Source unavailable"
+                        && model.feedback?.taskID != failedID && !model.reminders.contains { $0.owner == failedID },
                     "A failed preparation keeps the request, error and card in one conversation")
                 model.finishAmbientRequest()
                 model.dismissFeedback()

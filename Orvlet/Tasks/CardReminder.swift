@@ -1,16 +1,22 @@
 import Foundation
 
 enum ReminderDelivery: String, Codable, CaseIterable {
-    case brief, untilAcknowledged, whileCondition
+    case soundOnly, brief, untilAcknowledged, whileCondition
 
-    var persistence: ReminderPersistence { self == .brief ? .brief : .persistent }
+    var persistence: ReminderPersistence {
+        switch self {
+        case .soundOnly, .brief: .brief
+        case .untilAcknowledged, .whileCondition: .persistent
+        }
+    }
 
     static let authoringGuidance = """
         Use the host reminder API. Choose delivery from the user's intended outcome:
         • A requested deadline, signal, or handoff that needs confirmation → untilAcknowledged. The host brings the card forward and repeats the user's Alarm sound until acknowledged, even if the source moves on.
-        • An outstanding condition that calls for someone to act → whileCondition on its saved value. Use the alarm while action is useful; withdraw it when the condition clears, including when another person handles it.
+        • An important ongoing condition that needs prompt human action → whileCondition on its saved value. Withdraw the alarm when the condition clears.
         • Ordinary news the user wants to hear once → brief. The host plays the user's Message sound once.
-        • Passive status, an automatic retry, or an error that repaired itself → omit reminder. For failures, alert only when recovery leaves work for the person.
+        • For every task type, an unsuccessful action the person can revisit later → soundOnly. Play the Message sound once and keep the reason and any next step in the task conversation. A failed or incomplete attempt alone never warrants an alarm, banner, warning badge or acknowledgement. If the host already reports it, omit the extra reminder. Ask for input only when the person's answer would let the work proceed.
+        • Passive status, an automatic retry, or an error that repaired itself → omit reminder.
         Intensity controls urgency and repeat cadence. Delivery selects the sound category.
         """
 }
@@ -30,7 +36,7 @@ struct GeneratedReminder: Codable, Equatable {
             throw AppError.message("Set delivery and omit the legacy persistence field.")
         }
         if delivery == .whileCondition, condition == nil || condition == .changed {
-            throw AppError.message("whileCondition needs an equals, atLeast, or atMost rule on a saved value. For a one-time event, use untilAcknowledged or brief.")
+            throw AppError.message("whileCondition needs an equals, atLeast, or atMost rule on a saved value. For a one-time event, choose soundOnly, brief or untilAcknowledged.")
         }
     }
 
@@ -104,7 +110,7 @@ struct CardReminderRule: Codable, Equatable {
 
     static func schema(forKeyDescription keyDescription: String) -> [String: Any] { [
         "type": "object",
-        "description": "Raise a hidden or visible card on a saved value's transition. The initial value establishes a baseline. Use changed only for discrete events. " + ReminderDelivery.authoringGuidance,
+        "description": "Notify on a saved value's transition, including while its card is hidden. The initial value establishes a baseline. Use changed only for discrete events. " + ReminderDelivery.authoringGuidance,
         "properties": [
             "key": ["type": "string", "description": keyDescription],
             "condition": ["type": "string", "enum": ["equals", "atLeast", "atMost", "changed"]],
@@ -157,7 +163,7 @@ extension AppModel {
     func deliverCardReminder(_ reminder: GeneratedReminder, to owner: UUID) {
         let delivery = reminder.delivery ?? (reminder.persistence == .persistent ? .untilAcknowledged : .brief)
         notifyFromGeneratedCard(owner, message: reminder.message, intensity: reminder.intensity ?? .standard,
-                                persistence: delivery.persistence)
+                                delivery: delivery)
     }
 
     /// A rendered web view may be absent. Follow the committed task data, including hidden views.
@@ -209,10 +215,10 @@ extension AppModel {
             Task { @MainActor [weak self] in
                 guard let self, !requiresCurrentValue || cardReminderValues[owner]?.revision == ticket else { return }
                 let event = notifyFromGeneratedCard(owner, message: rule.message, intensity: rule.intensity ?? .standard,
-                                                    persistence: delivery.persistence,
+                                                    delivery: delivery,
                                                     condition: condition)
                 // A relaunch must see the sample that led to the saved receipt.
-                if delivery != .brief, event != nil { work.save() }
+                if delivery.persistence == .persistent, event != nil { work.save() }
                 if condition != nil, cardReminderValues[owner]?.revision == ticket {
                     cardReminderValues[owner]?.eventID = event
                 }

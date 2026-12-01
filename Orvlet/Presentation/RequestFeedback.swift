@@ -21,7 +21,7 @@ struct RequestFeedback: Identifiable {
         case .success: return "checkmark.circle"
         case .needsInput: return "questionmark.circle"
         case .authorization: return "key"
-        case .failure: return "exclamationmark.circle"
+        case .failure: return "text.bubble"
         case .information: return "bubble.left"
         }
     }
@@ -51,14 +51,14 @@ extension AppModel {
                 ? "Task failed"
                 : kind == .needsInput ? "Input needed" : kind == .authorization ? "Waiting for model" : "Ready"
         }
-        if [.needsInput, .failure, .authorization].contains(kind) {
+        if kind == .failure {
+            if work.view(owner)?.closed != true { playMessageCue(messageID) }
+            return
+        }
+        if kind == .needsInput || kind == .authorization {
             guard work.view(owner)?.closed != true else { return }
             if !commandPanelVisible || conversationTaskID != owner { unreadReplyIDs.insert(messageID) }
-            let destination: ReminderDestination = switch kind {
-            case .needsInput: .reply(prefix: agent.clarificationPrefix)
-            case .authorization: .settings
-            default: .conversation
-            }
+            let destination: ReminderDestination = kind == .needsInput ? .reply(prefix: agent.clarificationPrefix) : .settings
             presentCardReminder(owner, eventID: messageID, message: text,
                                 persistence: .persistent,
                                 destination: destination, saveForRelaunch: true)
@@ -69,7 +69,7 @@ extension AppModel {
         unreadReplyIDs.insert(messageID)
         feedbackTask?.cancel()
         // A ready interactive task is already its own receipt. Reserve larger
-        // notices for answers, calendar outcomes, errors and required input.
+        // notices for answers, calendar outcomes and required input.
         if kind == .success,
             sideTasks.contains(where: {
                 $0.id == owner

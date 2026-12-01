@@ -60,7 +60,7 @@ final class AgentController {
         var interpretationOverride: ((String) async throws -> RequestIntent)?
         var completionOverride: (([[String: Any]]) async throws -> [String: Any])?
     #endif
-    func steer(_ text: String, prepared: PreparedRequest? = nil) {
+    private func resetTurnEvidence(_ prepared: PreparedRequest?) {
         failedStep = nil
         retainedReading = nil
         retainedSnapshot = nil
@@ -77,6 +77,10 @@ final class AgentController {
         preparedRequest = prepared
         thinkingBudget = .standard
         capabilityExploration = false
+        freshSourceLoaded = false
+    }
+    func steer(_ text: String, prepared: PreparedRequest? = nil) {
+        resetTurnEvidence(prepared)
         operatedPage = false
         requestStartedAt = Date()
         if let ticket = interfaceTicket { model.taskRevisions.finish(ticket) }
@@ -84,6 +88,7 @@ final class AgentController {
         pendingMessages.append(text)
         currentRequest = text
         model.activeRequest?.input = text
+        model.activeRequest?.expectsPlayback = false
         requestIntent = RequestIntent(kind: .general)
         calendarClarification = nil
         clarificationPrefix = nil
@@ -137,22 +142,7 @@ final class AgentController {
     func run(_ text: String, receivedAt: Date = Date(), taskID: UUID? = nil, prepared: PreparedRequest? = nil)
         async throws -> String
     {
-        failedStep = nil
-        retainedReading = nil
-        retainedSnapshot = nil
-        observations = RequestObservations()
-        recovery = RequestRecovery()
-        requestShape = nil
-        suggestedMusicSessionRole = nil
-        pendingMethodID = nil
-        wantsEditableTool = false
-        requestedDelivery = nil
-        checkedStandaloneMeaning = false
-        sourceEvidence = nil
-        definitionChecks.successes.removeAll()
-        preparedRequest = prepared
-        thinkingBudget = .standard
-        capabilityExploration = false
+        resetTurnEvidence(prepared)
         try Task.checkCancellation()
         let ownsContext = model.activeRequest == nil
         if ownsContext {
@@ -173,7 +163,6 @@ final class AgentController {
         taskControlReceipt = nil
         operatedPage = false
         preparedBrowser = false
-        freshSourceLoaded = false
         interfaceTicket = nil
         interfaceAttempted = false
         pendingSurface = nil
@@ -326,12 +315,7 @@ final class AgentController {
                         task.id != activeTaskID && task.terminalLabel == nil && task.kind != .result
                             && (RequestRun.current?.initialCandidates.contains(task.id) ?? true)
                     }
-                    // A routing decision of "new" may still depend on a prior activity.
-                    // For terse requests with a single candidate, retain its kind even
-                    // when the optional router times out or supplies no reference.
-                    let reference = available.first { $0.id == owner.referenceTaskID }
-                        ?? (owner.placement == nil && currentRequest.count <= 80 && available.count == 1 ? available.first : nil)
-                    if let reference {
+                    if let reference = available.first(where: { $0.id == owner.referenceTaskID }) {
                         requestIntent.referenceTaskID = reference.id
                         if owner.placement?.layout == .separate, let source = reference.taskSurface?.apiData {
                             // Reuse the shape of the verified source, never the previous subject's value.
@@ -637,7 +621,7 @@ final class AgentController {
                     } else {
                         terminal = nil
                     }
-                    if RequestRun.current?.awaitingPresentation == true { terminal = nil }
+                    if RequestRun.current?.awaitingPresentation == true && terminal?.needsInput != true { terminal = nil }
                     if let reason = failureReason { throw AppError.message(reason) }
                 } catch {
                     if revision != steeringRevision { break }

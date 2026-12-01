@@ -83,7 +83,7 @@ enum CardReminderCheck {
                   "The hidden card's pending condition sounds again with the same receipt and selected tone")
         model.settings.alarmSound = .silent
         model.settings.messageSound = .silent
-        model.notifyFromGeneratedCard(owner, message: "Tracking history updated", intensity: .gentle, persistence: .brief)
+        model.notifyFromGeneratedCard(owner, message: "Tracking history updated", intensity: .gentle)
         try check(model.reminders.count == 2 && sounds.count == 2, "A gentle silent reminder can arrive alongside a persistent one")
         let urgent = model.notifyFromGeneratedCard(owner, message: "Collection closes shortly", intensity: .strong)
         try check(urgent != nil && model.displayedReminders.first?.id == urgent && model.displayedReminders.count == 3,
@@ -235,7 +235,33 @@ enum CardReminderCheck {
         }
         try check(!focus.tookFocus && !settingsPanel.isKeyWindow,
                   "Presenting and dismissing an Orvlet reminder keeps the current app's focus")
-        model.deliverReply("The export failed. Choose a writable folder.", kind: .failure, taskID: actionOwner)
+        let beforeError = sounds.count
+        model.browser.setUserPlaybackPaused(true)
+        do {
+            _ = try await model.browser.action(["action": "media", "operation": "play"])
+            throw AppError.message("A background play attempt bypassed the user's pause")
+        } catch {
+            guard error.localizedDescription.contains("paused by the user") else { throw error }
+            model.deliverReply(error.localizedDescription, kind: .failure, taskID: actionOwner)
+        }
+        try check(sounds.count == beforeError + 1 && sounds.last?.0 == model.settings.messageSound
+            && sounds.last?.1 == .gentle && !panel.isVisible && model.reminders.isEmpty && model.feedback == nil
+            && model.messages.last?.taskID == actionOwner && model.messages.last?.pendingReminder == nil,
+            "A blocked play attempt sounds the configured Message cue once and keeps its details in chat")
+        for _ in 0..<2 {
+            model.reportTaskIssue(actionOwner, source: .interface, detail: "The control changed.", requiresAttention: true)
+        }
+        try check(sounds.count == beforeError + 2 && sounds.last?.0 == model.settings.messageSound
+            && !panel.isVisible && model.reminderRepeatTimer == nil,
+            "Repeated reports of the same recoverable control issue sound once without starting an alarm")
+        let soundOnly = try GeneratedReminder.fromAction([
+            "state": ["phase": "Waiting"], "reminder": ["message": "Try the export again.", "delivery": "soundOnly"]
+        ])
+        guard let soundOnly else { throw AppError.message("Missing generated one-shot cue") }
+        model.deliverCardReminder(soundOnly, to: actionOwner)
+        try check(sounds.count == beforeError + 3 && sounds.last?.0 == model.settings.messageSound
+            && model.displayedReminders.isEmpty && !panel.isVisible && model.messages.last?.text == soundOnly.message,
+            "A generated sound-only notice plays the Message tone without a banner or acknowledgement")
         model.deliverReply("How long should the tea steep?", kind: .needsInput, taskID: issueOwner)
         guard let question = model.reminders.first(where: { $0.owner == issueOwner && $0.needsInput }) else {
             throw AppError.message("A clarification did not reach the foreground panel")
@@ -256,8 +282,8 @@ enum CardReminderCheck {
                   "Submitting a user reply on the question's conversation clears the question")
         checks += try await timerTool(in: screen)
         checks += try await countdownAcknowledgement(in: screen)
-        try check(model.displayedReminders.contains { $0.owner == actionOwner && $0.destination == .conversation }
-            && panel.isVisible, "A terminal failure awaiting user action remains visible beyond the brief timeout")
+        try check(!model.displayedReminders.contains { $0.owner == actionOwner },
+            "The recoverable failure never appears later once other notifications clear")
         try check(!focus.tookFocus,
                   "Countdown delivery, restoration and acknowledgement preserve the active desktop app")
         return checks
@@ -488,9 +514,14 @@ enum CardReminderCheck {
             "A generated event stays pending without an extra arrival sound when its hidden card advances", &checks)
         try await SideScreenCheck.snapshot(eventPanel, path: "/tmp/orvlet-kiln-event.png")
         late.deliverReply("Choose a writable folder.", kind: .failure, taskID: export)
+        guard let failureIndex = late.messages.lastIndex(where: { $0.taskID == export }) else {
+            throw AppError.message("Missing task failure history")
+        }
+        let failure = late.messages[failureIndex].id
+        // Simulate upgrading with an unacknowledged failure from the previous release.
+        late.messages[failureIndex].pendingReminder = .init(destination: .conversation, intensity: .standard)
         late.deliverReply("Which format?", kind: .needsInput, taskID: export)
-        guard let failure = late.reminders.first(where: { $0.destination == .conversation }),
-              let question = late.reminders.first(where: { $0.needsInput }) else {
+        guard let question = late.reminders.first(where: { $0.needsInput }) else {
             throw AppError.message("Failed to post a durable task reminder")
         }
         let beforeMessageRestore = soundCount
@@ -498,9 +529,9 @@ enum CardReminderCheck {
         let restored = session()
         defer { restored.taskClock?.invalidate() }
         restored.loadSideTasks()
-        try StateMachineCheck.require(Set(restored.displayedReminders.map(\.id)) == [failure.id, question.id, inspection.id]
-            && soundCount == beforeMessageRestore, "A failure, a question and a completed kiln batch survive relaunch without an extra arrival sound", &checks)
-        restored.dismissReminder(failure.id)
+        try StateMachineCheck.require(Set(restored.displayedReminders.map(\.id)) == [question.id, inspection.id]
+            && restored.messages.contains { $0.id == failure && $0.pendingReminder == nil }
+            && soundCount == beforeMessageRestore, "Relaunch retires a legacy failure banner and preserves its history, the unanswered question and the kiln alarm", &checks)
         try StateMachineCheck.require(restored.clearChatMessages(taskID: export)
             && restored.displayedReminders.map(\.id) == [inspection.id],
             "Clearing the answered task's chat retires its remaining question and preserves the other card's reminder", &checks)

@@ -561,15 +561,15 @@
                 try check(model.shellLayout.content == .zero, "Dismiss returns the shell to compact-only geometry")
                 model.setCompactLayout(.horizontal)
                 let horizontalAnchor = model.shellLayout.compact
-                model.deliverReply("Calendar permission was denied. No event has been added.", kind: .failure)
+                model.deliverReply("Connect the model in Settings.", kind: .authorization)
                 try await pause()
                 try check(
                     model.shellLayout.compact == horizontalAnchor && reminderPanel.isVisible
-                        && model.displayedReminders.contains { $0.message.contains("Calendar permission was denied") },
+                        && model.displayedReminders.contains(where: \.opensSettings),
                     "Horizontal stack also shows the receipt without moving existing controls")
                 try await snapshot(reminderPanel, path: "/tmp/orvlet-feedback-horizontal.png")
-                if let failure = model.displayedReminders.first(where: { $0.message.contains("Calendar permission was denied") }) {
-                    model.dismissReminder(failure.id)
+                if let access = model.displayedReminders.first(where: \.opensSettings) {
+                    model.dismissReminder(access.id)
                 }
                 checks += try await TaskSurfaceUICheck.run(model, delegate: delegate)
                 checks += try await TaskRankingCheck.run()

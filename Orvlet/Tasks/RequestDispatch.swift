@@ -88,13 +88,13 @@ extension AppModel {
                 ?? false)
             ? nil : submittedTaskID
         if !isLiveTest, mainServiceState == "unavailable" {
-            checkModelConnections()
+            checkModelConnections(taskID: taskID ?? messageID.flatMap { id in messages.first { $0.id == id }?.taskID })
             selectChat(true, conversation: taskID)
             command = text
             return
         }
         if let taskID, !restoreHistoryTask(taskID, showCard: false) {
-            deliverReply(PipelineFailure.targetUnavailable.localizedDescription, kind: .needsInput, taskID: taskID)
+            deliverReply(PipelineFailure.targetUnavailable.localizedDescription, kind: .failure, taskID: taskID)
             return
         }
         guard settings.main.isConfigured else {
@@ -134,10 +134,9 @@ extension AppModel {
         beginAmbientRequest(text, taskID: taskID, messageID: messageID)
         agentTask = Task {
             defer {
-                work.finish(goalID: run.goalID, runID: run.runID,
-                    status: Task.isCancelled ? .stopped : taskFailed || run.awaitingPresentation ? .partial : agent.replyKind == .needsInput ? .waiting : .completed)
                 if taskFailed, let page = requestPageID { adaptive.suspendAutomaticUpdates(page) }
-                finishAmbientRequest()
+                let status = finishAmbientRequest()
+                work.finish(goalID: run.goalID, runID: run.runID, status: status)
                 if browserRun === run { browserRun = nil }
                 commandRuns.removeAll { $0 === run }
                 if commandRuns.isEmpty { idleRun = run; taskRanking.schedule() }
@@ -185,8 +184,8 @@ extension AppModel {
                                 }
                                 Diagnostics.record("verified_snapshot_retained", ["taskID": id.uuidString])
                             }
-                            agent.replyKind = .needsInput
-                            deliverReply(message, kind: .needsInput)
+                            agent.replyKind = .failure
+                            deliverReply(message, kind: .failure)
                         } else {
                             let message = friendlyFailure(error)
                             failAmbientRequest(message)

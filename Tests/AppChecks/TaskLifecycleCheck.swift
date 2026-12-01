@@ -103,6 +103,76 @@
             return checks
         }
 
+        static func requestCompletionChecks() async throws -> [String] {
+            let suite = "orvlet-request-completion-" + UUID().uuidString
+            let defaults = UserDefaults(suiteName: suite)!
+            let model = AppModel(defaults: defaults)
+            model.isLiveTest = true
+            model.persistHistory = false
+            model.settings.autoAdapt = false
+            model.settings.main = Endpoint(baseURL: "http://127.0.0.1:19244", model: "fixture")
+            model.settings.alarmSound = .silent
+            model.settings.messageSound = .silent
+            defer {
+                model.agent.completionOverride = nil
+                model.removeReminders { _ in true }
+                model.dismissFeedback()
+                model.taskClock?.invalidate()
+                model.browser.dispose()
+                defaults.removePersistentDomain(forName: suite)
+            }
+            var checks: [String] = []
+            func start(_ input: String) throws -> (RequestRun, UUID, Task<Void, Never>) {
+                model.startCommand(input, forceNewTask: true)
+                guard let run = model.commandRuns.last, let id = run.context?.placeholderID, let job = run.job else {
+                    throw AppError.message("Missing initial request card")
+                }
+                return (run, id, job)
+            }
+
+            let (cancelled, draft, firstJob) = try start("Prepare a new task")
+            model.stopCommand(for: draft)
+            await firstJob.value
+            let stopped = model.sideTasks.first { $0.id == draft }
+            try StateMachineCheck.require(model.work.snapshot.goals[cancelled.goalID]?.status == .stopped
+                && stopped?.status == "Stopped" && stopped?.terminalLabel == nil
+                && !model.messages.contains { $0.taskID == draft && !$0.isUser },
+                "Stopping a preparation card leaves it stopped without a failure or success reply", &checks)
+
+            model.agent.completionOverride = { _ in throw ModelAccessError.authorizationRequired }
+            let (authorization, gated, secondJob) = try start("Prepare another task")
+            await secondJob.value
+            try StateMachineCheck.require(model.work.snapshot.goals[authorization.goalID]?.status == .waiting
+                && model.sideTasks.first { $0.id == gated }?.status == "Waiting for model",
+                "A model access request keeps the goal and its card waiting for authorization", &checks)
+
+            var savedReading: UUID?
+            model.agent.completionOverride = { _ in
+                guard let run = RequestRun.current else { throw AppError.message("Missing request") }
+                if savedReading == nil {
+                    let result = model.work.retain(title: "Saved reading", values: ["value":"4"],
+                        definition: WorkDefinition(), design: WorkDesign(), goalID: run.goalID)
+                    savedReading = result
+                    run.retainResult(result, needsView: true)
+                }
+                return ["tool_calls": [RequestStep(tool: "finish", arguments: JSONText.encode([
+                    "outcome": "needs_input", "reply": "Which reading should I show?"
+                ])).call]]
+            }
+            let (waiting, question, thirdJob) = try start("Prepare a reading for display")
+            await thirdJob.value
+            let saved = model.work.snapshot.goals[waiting.goalID]
+            let questionCard = model.sideTasks.first { $0.id == question }
+            if saved?.status != .waiting || saved?.results.count != 1 || questionCard?.status != "Waiting for reply" {
+                print("Clarification status", saved?.status.rawValue ?? "missing", saved?.results.count ?? 0,
+                    questionCard?.status ?? "missing", waiting.agent.failureReason ?? "", waiting.agent.replyKind)
+            }
+            try StateMachineCheck.require(saved?.status == .waiting && saved?.results.count == 1
+                && questionCard?.status == "Waiting for reply",
+                "A question after acquiring a result keeps the result and waits for the person's answer", &checks)
+            return checks
+        }
+
         static func directActionWins() async throws -> [String] {
             let model = AppModel()
             model.isLiveTest = true

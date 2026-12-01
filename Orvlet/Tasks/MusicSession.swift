@@ -227,6 +227,7 @@ struct MusicPlayback: Equatable {
     var looping = false
     var playing = false
     var ready = false
+    var unavailableReason: String?
     var seekable = false
     var ad = false
     var ended = false
@@ -246,6 +247,9 @@ struct MusicPlayback: Equatable {
         looping = data["looping"] as? Bool == true
         playing = data["playing"] as? Bool == true
         ready = data["hasMedia"] as? Bool == true
+        if !ready, let error = data["mediaError"] as? String, !error.isEmpty {
+            unavailableReason = error
+        }
         ad = data["adPlaying"] as? Bool == true
         ended = data["ended"] as? Bool == true
         live = data["live"] as? Bool == true
@@ -253,6 +257,17 @@ struct MusicPlayback: Equatable {
         sourceURL = data["url"] as? String
         videoID = MusicTrack.videoID(sourceURL ?? "")
     }
+    static func advances(from before: [String: Any], to after: [String: Any], minimum: Double = 0) -> Bool {
+        guard let url = before["url"] as? String, !url.isEmpty, url == after["url"] as? String,
+            before["activeMediaSource"] as? String == after["activeMediaSource"] as? String,
+            before["playing"] as? Bool == true, after["playing"] as? Bool == true,
+            before["adPlaying"] as? Bool != true, after["adPlaying"] as? Bool != true,
+            before["playbackFailed"] as? Bool != true, after["playbackFailed"] as? Bool != true,
+            let start = before["currentTime"] as? Double, let end = after["currentTime"] as? Double,
+            start.isFinite, end.isFinite else { return false }
+        return end - start > minimum
+    }
+
     func endTimeLabel(showRemaining: Bool, position: Double) -> String {
         if !showRemaining { return Self.time(duration) }
         return "−" + Self.time(ceil(max(0, duration - position)))
@@ -296,7 +311,8 @@ extension AppModel {
         }
         if let preferred, let choice = candidates.first(where: { $0.id == preferred }) { return choice }
         let shared = candidates.filter { $0.musicSessionRole != .independent }
-        return shared.first(where: { $0.playing }) ?? shared.first(where: { $0.id == preferredMediaTaskID })
+        return shared.first(where: { $0.id == playbackCoordinator.owner })
+            ?? shared.first(where: { $0.playing }) ?? shared.first(where: { $0.id == preferredMediaTaskID })
             ?? shared.first(where: { $0.id == browser.id })
             ?? shared.first(where: { !$0.hidden }) ?? shared.first
     }

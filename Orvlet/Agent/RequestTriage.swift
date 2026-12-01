@@ -84,11 +84,11 @@ struct RequestTriage {
 struct PreparedRequest {
     let text: String
     let explicitSelection: Bool
-    var intent: RequestIntent?
+    let intent: RequestIntent?
     let triage: RequestTriage?
     let created: Date
     let target: UUID?
-    let signature: String?
+    private let cardSignatures: [UUID: String?]
     let catalogue: Set<UUID>
     @MainActor init(
         text: String, intent: RequestIntent? = nil, triage: RequestTriage?, model: AppModel, created: Date = Date(),
@@ -99,16 +99,23 @@ struct PreparedRequest {
         self.intent = intent
         self.triage = triage
         self.created = created
-        target = intent?.targetTaskID.flatMap(UUID.init(uuidString:)) ?? triage?.target
-        signature = target.flatMap { Self.signature($0, model: model) }
+        target = intent.map { $0.targetTaskID.flatMap(UUID.init(uuidString:)) } ?? triage?.target
+        let reference = intent.map(\.referenceTaskID) ?? triage?.referenceTaskID
+        var cards = Set([target, reference].compactMap { $0 })
+        if let placement = intent?.placement {
+            cards.formUnion(placement.context)
+            cards.formUnion(placement.members.compactMap(\.retainedID))
+        }
+        cardSignatures = Dictionary(uniqueKeysWithValues: cards.map { ($0, Self.signature($0, model: model)) })
         catalogue = Self.catalogue(model)
     }
     @MainActor func usable(text: String, explicit: UUID?, model: AppModel) -> Bool {
         self.text == text && Date().timeIntervalSince(created) < 15
             && (explicit == nil || target == nil || explicit == target)
-            && (target == nil
-                ? catalogueMatches(model)
-                : (signature != nil && signature == target.flatMap { Self.signature($0, model: model) }))
+            && (target != nil || catalogueMatches(model))
+            && cardSignatures.allSatisfy { id, saved in
+                saved != nil && saved == Self.signature(id, model: model)
+            }
     }
     @MainActor private func catalogueMatches(_ model: AppModel) -> Bool {
         var current = Self.catalogue(model)
@@ -212,7 +219,7 @@ enum JevRequestTriage {
         func key(_ task: SideTask) -> String {
             if task.isMusicSession { return task.musicSessionRole == .independent ? "instance:" + task.id.uuidString : "shared-music" }
             if task.isMediaTask { return "media-playback" }
-            if let surface = task.taskSurface { return "method:" + SavedMethod.signature(surface) }
+            // Two trackers built from one recipe may track different subjects.
             return "instance:" + task.id.uuidString
         }
         var result: [UUID: UUID] = [:]
@@ -260,6 +267,8 @@ enum JevRequestTriage {
             if archived.contains(task.id) { candidate["availability"] = "archived" }
             if eligible(task.title) { candidate["title"] = String(task.title.prefix(80)) }
             if let purpose = task.intent, eligible(purpose) { candidate["purpose"] = String(purpose.prefix(240)) }
+            let operations = AgentController.sessionOperations(task).filter { eligible($0) }.prefix(12)
+            if !operations.isEmpty { candidate["operations"] = operations.map { String($0.prefix(80)) } }
             if task.isMediaTask {
                 candidate["activity"] = task.isMusicSession
                     ? (task.musicSessionRole == .independent ? "independent music player" : "music player") : "media playback"

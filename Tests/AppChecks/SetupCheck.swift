@@ -5,6 +5,34 @@
 
     @MainActor
     enum SetupCheck {
+        static func quietLaunch() async throws -> [String] {
+            var checks: [String] = []
+            let domain = "orvlet-quiet-launch-" + UUID().uuidString
+            let defaults = UserDefaults(suiteName: domain)!
+            defer { defaults.removePersistentDomain(forName: domain) }
+            for reviewed in [false, true] {
+                defaults.set(reviewed, forKey: "setup.reviewed.v1")
+                let model = AppModel(defaults: defaults)
+                model.isLiveTest = true
+                model.settings.allowAgents = false
+                model.readinessStorageOverride = {}
+                model.readinessConnectionsOverride = {}
+                var prompts: [Bool] = []
+                model.calendarService.permissionOverride = { prompt in
+                    prompts.append(prompt)
+                    return OSStatus(errAEEventNotPermitted)
+                }
+                var openedSettings = false
+                model.onSetup = { openedSettings = true }
+                model.checkStartupReadiness()
+                await model.readinessTask?.value
+                try StateMachineCheck.require(!openedSettings && prompts == [false] && model.calendarReadiness == .blocked,
+                    reviewed ? "Restart records revoked access without opening Settings"
+                             : "First launch checks unreviewed access without opening Settings", &checks)
+            }
+            return checks
+        }
+
         static func run(_ model: AppModel, delegate: AppDelegate) async {
             model.isLiveTest = true
             model.persistHistory = false
@@ -128,7 +156,7 @@
                 isolated.checkStartupReadiness()
                 await isolated.readinessTask?.value
                 try check(
-                    shown > 0 && permissionCalls == [false] && !isolated.setupReady && !isolated.setupReviewed,
+                    shown == 0 && permissionCalls == [false] && !isolated.setupReady && !isolated.setupReviewed,
                     "First launch checks existing access without consent prompts and still waits for the user's selection"
                 )
                 permissionCalls = []
@@ -151,8 +179,8 @@
                 isolated.checkStartupReadiness()
                 await isolated.readinessTask?.value
                 try check(
-                    !isolated.setupReady && !store.bool(forKey: "setup.verified.v1") && shown > 0,
-                    "Revoked access invalidates completion and opens setup before a user task")
+                    !isolated.setupReady && !store.bool(forKey: "setup.verified.v1") && shown == 0,
+                    "Revoked access invalidates completion silently")
                 permissionCalls = []
                 isolated.calendarService.permissionOverride = { prompt in
                     permissionCalls.append(prompt)
@@ -216,11 +244,10 @@
                     passes == 2 && isolated.setupReady,
                     "Changes during a check queue one fresh check instead of accepting stale settings")
                 shown = 0
-                isolated.setupDismissed = true
                 isolated.readinessConnectionsOverride = { isolated.mainServiceState = "unavailable" }
                 isolated.checkStartupReadiness()
                 await isolated.readinessTask?.value
-                try check(shown == 0, "Dismissing setup does not make a finishing check reopen it")
+                try check(shown == 0, "An unavailable model leaves Settings closed")
 
                 isolated.settings.useFast = true
                 isolated.settings.allowAgents = true
@@ -263,12 +290,11 @@
                     try await SideScreenCheck.snapshot(window, path: "/tmp/orvlet-settings-" + name + ".png")
                 }
                 window.close()
-                try check(
-                    isolated.setupDismissed, "Closing Settings dismisses automatic access attention for its owner")
+                try check(!window.isVisible, "Closing Settings hides its window")
                 delegate.showSetup(for: isolated)
                 try await Task.sleep(for: .milliseconds(250))
                 try check(
-                    window.isVisible && !isolated.setupDismissed, "Access can be opened again after closing Settings")
+                    window.isVisible, "Access can be opened again after closing Settings")
                 try JSONSerialization.data(withJSONObject: ["ok": true, "checks": checks], options: .prettyPrinted)
                     .write(to: URL(fileURLWithPath: "/tmp/orvlet-setup-checks.json"))
                 if CommandLine.arguments.contains("--hold-settings-check") {

@@ -323,7 +323,7 @@
             try check(
                 model.sideTasks.first(where: { $0.id == musicID })?.playing == false && model.feedback == nil,
                 "An obsolete secondary webpage control cannot disable the player's working pause button")
-            model.deliverReply("Synthetic feedback: this must never cover the player's controls.", kind: .failure)
+            model.deliverReply("Playback history is available in this conversation.", kind: .information)
             try await pause()
             let feedbackTop = model.shellLayout.content.minY + model.feedbackSize.height
             let playerBounds = delegate.panel.convertToScreen(player.convert(player.bounds, to: nil))

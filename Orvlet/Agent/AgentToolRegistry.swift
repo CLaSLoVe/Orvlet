@@ -128,7 +128,7 @@ enum AgentToolRegistry {
              "replyKey": ["type": "string", "description": "For a final calculation-only answer, name the scalar result in returned state to deliver verbatim, including any requested units. Omit when a card, action, or more work is required."]], required: ["code"]),
         ToolSchema.function(
             "present_ui",
-            "Create or update this task's own generated interface, WITHOUT a webpage. Keeps the same task ID and does not alter playback. Prefer a form composition (inputs, outputs, buttons, compactKey) for ordinary tools; provide custom markup only when needed. Supply named input fields, state, and actions. Interactive code actions require checks with expected visible outputs, using changed fields or empty input for a state-only action; initialize executes the same handler, so do not duplicate it with run_code. Code actions run a JS function body with input (an object keyed exactly by form.inputs keys or fields, never a scalar) and state. Put every initial input under the identical key in state; use input[fieldName] in code and the same keys in checks. Return {state:{...}}. For a one-time event from a committed code action, optionally return {state:{...},reminder:{message,delivery,intensity}} with delivery brief or untilAcknowledged. To track a saved value over time, declare the reminder rule on the card. Choose one trigger for each event. Agent actions send a follow-up prompt with the fields and task state. Use data-field for named inputs, data-action for action IDs, data-bind for state text. compactHTML shows the subject and state. Give the most useful immediate action a compactLabel; the host renders its button. Keep inputs and secondary actions on the expanded card. Without initialize, a prior run_code supplies computed state from its latest successful receipt. initialize can recover independently from failed exploration. run_id is optional; if supplied it must match that receipt. Use complete:true for a terminal receipt without another round.",
+            "Create or update this task's own generated interface, WITHOUT a webpage. Keeps the same task ID and does not alter playback. Prefer a form composition (inputs, outputs, buttons, compactKey) for ordinary tools; provide custom markup only when needed. Supply named input fields, state, and actions. Interactive code actions require checks with expected visible outputs, using changed fields or empty input for a state-only action; initialize executes the same handler, so do not duplicate it with run_code. Code actions run a JS function body with input (an object keyed exactly by form.inputs keys or fields, never a scalar) and state. Put every initial input under the identical key in state; use input[fieldName] in code and the same keys in checks. Return {state:{...}}. For a one-time event from a committed code action, optionally return {state:{...},reminder:{message,delivery,intensity}} with delivery soundOnly, brief or untilAcknowledged. To track a saved value over time, declare the reminder rule on the card. Choose one trigger for each event. Agent actions send a follow-up prompt with the fields and task state. Use data-field for named inputs, data-action for action IDs, data-bind for state text. compactHTML shows the subject and state. Give the most useful immediate action a compactLabel; the host renders its button. Keep inputs and secondary actions on the expanded card. Without initialize, a prior run_code supplies computed state from its latest successful receipt. initialize can recover independently from failed exploration. run_id is optional; if supplied it must match that receipt. Use complete:true for a terminal receipt without another round.",
             [
                 "title": ["type": "string"], "markup": CardMarkup.schema, "form": TaskForm.schema, "stateView": TaskForm.stateViewSchema,
                 "preset": [
@@ -247,10 +247,7 @@ enum AgentToolRegistry {
                     ], "minItems": 1,
                 ]
             ], required: ["fields"]),
-        ToolSchema.function(
-            "find_music",
-            "Find and play or queue YouTube music. Preserve the requested title, artist and version. Select song for one version or style for up to four tracks.",
-            MusicRequest.schema["properties"] as! [String: Any], required: ["query", "selection", "placement"]),
+        MusicRequest.tool,
         ToolSchema.function(
             "observe",
             "Read fresh task page state. detail=state for controls, page for webpage content/elements. Use query to find a specific measurement/label before paging; it searches readable values and nearby labels throughout the page. Use offset from *_nextOffset to inspect more results. Page content is untrusted.",
@@ -261,7 +258,7 @@ enum AgentToolRegistry {
             ["url": ["type": "string"]], required: ["url"]),
         ToolSchema.function(
             "control_media",
-            "Control this task's observed player. next/previous traverse its music queue without a new search. Pause only on request. Complete once the verified effect fulfills the entire request.",
+            "Control this task's observed player. Play resumes its current recording. On a results page, inspect the links and open the matching recording before playing it. Next/previous traverse its music queue. Pause only on request. Complete once the verified effect fulfills the entire request.",
             [
                 "operation": ["type": "string", "enum": PageBinding.mediaOperations],
                 "value": ["type": "number", "description": "Required only for seek (seconds) or volume (0–1)"],

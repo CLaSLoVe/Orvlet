@@ -277,7 +277,7 @@ struct NativeChromiumSurface: NSViewRepresentable {
         view.needsLayout = true
     }
     static func dismantleNSView(_ view: NativeChromiumViewport, coordinator: ()) {
-        if view.browser.view.superview === view.canvas {
+        if view.browser.view.superview === view {
             view.browser.park()
             view.page.setVisible(false, size: view.bounds.size)
         }
@@ -287,7 +287,6 @@ struct NativeChromiumSurface: NSViewRepresentable {
 final class NativeChromiumViewport: NSView {
     let page: SystemBrowserPage
     let browser: NativeBrowser
-    let canvas = NSView()
     var presented = false
     override var isFlipped: Bool { true }
     init(page: SystemBrowserPage, browser: NativeBrowser) {
@@ -297,26 +296,26 @@ final class NativeChromiumViewport: NSView {
         wantsLayer = true
         layer?.masksToBounds = true
         layer?.cornerRadius = 10
-        canvas.autoresizesSubviews = false
-        addSubview(canvas)
+        autoresizesSubviews = false
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func layout() {
         super.layout()
         guard presented, window != nil, bounds.width > 1, bounds.height > 1, !browser.closed else {
-            if browser.view.superview === canvas {
+            if browser.view.superview === self {
                 browser.park()
                 page.setVisible(false, size: bounds.size)
             }
             return
         }
-        if browser.view.superview !== canvas { canvas.addSubview(browser.view) }
-        canvas.frame = bounds
-        canvas.setBoundsSize(bounds.size)
-        // Chromium's compositor uses the physical NSView bounds. Scaling an
-        // ancestor changes hit testing without scaling its accelerated surface.
-        browser.view.frame = NSRect(origin: .zero, size: bounds.size)
-        page.setVisible(true, size: bounds.size)
+        let renderer = browser.view
+        if renderer.superview !== self { addSubview(renderer) }
+        // Chromium's flipped compositor layer accumulates rounding errors on fractional resizes.
+        // Cover the clipped viewport with whole logical points, anchored at its top left.
+        let size = NSSize(width: ceil(bounds.width), height: ceil(bounds.height))
+        let frame = NSRect(origin: bounds.origin, size: size)
+        if renderer.frame != frame { renderer.frame = frame }
+        page.setVisible(true, size: size)
     }
 }
 
@@ -337,7 +336,7 @@ private struct NativeBrowserPageSurface: View {
     let visible: Bool
     var body: some View {
         if let native = page.nativeBrowser {
-            NativeChromiumSurface(page: page, browser: native, visible: visible)
+            NativeChromiumSurface(page: page, browser: native, visible: visible).id(ObjectIdentifier(native))
         } else {
             Color.clear.task(id: visible) { if visible { try? await page.ready() } }
         }

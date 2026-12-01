@@ -27,7 +27,10 @@ final class SystemBrowserPage: ObservableObject {
     private var loader = ""
     private var locationRevision = 0
     private var navigationRevision = 0
+    private var recoveryURL: URL?
     private var gateScript: String?
+    private var updatingGateHeld = true
+    private var gateUpdate: Task<Void, Error>?
     private var size = NSSize(width: 1000, height: 700)
     var viewportSize: NSSize { size }
     private var desiredSize = NSSize(width: 1000, height: 700)
@@ -41,6 +44,8 @@ final class SystemBrowserPage: ObservableObject {
         polling?.cancel()
         streaming = false
         appliedSize = nil
+        gateUpdate?.cancel()
+        gateUpdate = nil
         gateScript = nil
         let job = Task { @MainActor [self] in
             if let target { await host.closePage(target); self.target = nil }
@@ -100,6 +105,11 @@ final class SystemBrowserPage: ObservableObject {
             }
             try await updateGate()
             try await resizeNow()
+            if let url = recoveryURL {
+                let result = try await connection.call("Page.navigate", ["url": url.absoluteString])
+                if let error = result["errorText"] as? String { throw AppError.message(error) }
+                if recoveryURL == url { recoveryURL = nil }
+            }
             issue = nil
             polling?.cancel()
             polling = Task { [weak self] in
@@ -107,7 +117,7 @@ final class SystemBrowserPage: ObservableObject {
                     do {
                         let adPreference = host.native ? "window.__orvletAds?.setEnabled(\(owner?.model.settings.blockAds == true));" : ""
                         if let state = try await evaluate(adPreference + BrowserController.script + "; window.__orvlet.state()") as? [String: Any],
-                            !stopped, owner?.loading == false, state["url"] as? String != "about:blank" { owner?.updateState(state) }
+                            !stopped, owner?.loading == false { owner?.updateState(state) }
                     } catch {}
                     do { try await Task.sleep(for: .seconds(1)) } catch { break }
                 }
@@ -201,6 +211,7 @@ final class SystemBrowserPage: ObservableObject {
     func navigate(_ raw: String) async throws {
         guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
             url.host != nil, url.user == nil, url.password == nil else { throw AppError.message("Invalid web address.") }
+        recoveryURL = nil
         navigationRevision += 1
         let revision = navigationRevision
         try await ready()
@@ -268,10 +279,27 @@ final class SystemBrowserPage: ObservableObject {
 
     func updateGate() async throws {
         guard let client, !stopped else { return }
-        let script = BrowserController.playbackGate(held: owner?.playbackSuspended ?? true)
-        if let gateScript { _ = try await client.call("Page.removeScriptToEvaluateOnNewDocument", ["identifier": gateScript]) }
-        gateScript = try await client.call("Page.addScriptToEvaluateOnNewDocument", ["source": script])["identifier"] as? String
-        _ = try await evaluate(script + "; true")
+        let held = owner?.playbackSuspended ?? true
+        if let pending = gateUpdate {
+            let same = updatingGateHeld == held
+            try await pending.value
+            guard !same, self.client === client else { return }
+            return try await updateGate()
+        }
+        updatingGateHeld = held
+        let job = Task { @MainActor in
+            defer { if self.client === client { gateUpdate = nil } }
+            let script = BrowserController.playbackGate(held: held)
+            if let gateScript {
+                _ = try await client.call("Page.removeScriptToEvaluateOnNewDocument", ["identifier": gateScript])
+            }
+            let result = try await client.call("Page.addScriptToEvaluateOnNewDocument", ["source": script])
+            guard self.client === client else { throw CancellationError() }
+            gateScript = result["identifier"] as? String
+            _ = try await evaluate(script + "; true")
+        }
+        gateUpdate = job
+        try await job.value
     }
 
     func screenshot() async throws -> String {
@@ -380,6 +408,11 @@ final class SystemBrowserPage: ObservableObject {
     /// A failed task must not tear down another task's live native renderer.
     func disconnectNativePage() {
         guard host.native else { return }
+        if let url = AppModel.externalPageURL(currentURL) ?? AppModel.externalPageURL(owner?.currentURL) {
+            recoveryURL = url
+        }
+        gateUpdate?.cancel()
+        gateUpdate = nil
         historyItems = BrowserHistoryItems()
         let old = client
         client = nil

@@ -184,9 +184,10 @@ struct CalmTaskControl: View {
                         }
                     }.buttonStyle(.plain).accessibilityLabel("Acknowledge and close " + task.title)
                 }.frame(width: 108, height: 28)
-            } else if model.isPreparingTask(task), shortcut == nil {
+            } else if shortcut == nil, let run = model.preparingRun(for: task) {
+                let label = model.taskActivity(task)?.label ?? run.preparationLabel
                 Button {
-                    if task.id == model.requestCardID {
+                    if task.id == run.context?.placeholderID {
                         model.openTaskConversation(task.id)
                     } else {
                         model.toggleTaskPresentation(task.id)
@@ -196,13 +197,13 @@ struct CalmTaskControl: View {
                         TaskActivityGlyph(model: model, task: task, symbol: "hourglass")
                         VStack(alignment: .leading, spacing: 1) {
                             Text(task.title).font(.system(size: 10, weight: .medium, design: .rounded)).lineLimit(1)
-                            Text(model.taskActivity(task)?.label ?? model.preparationLabel).font(
+                            Text(label).font(
                                 .system(size: 9, weight: .medium, design: .rounded)
                             ).foregroundStyle(.secondary).lineLimit(1)
                         }.frame(width: 82, alignment: .leading)
                     }.frame(width: 108, height: 28)
                 }.buttonStyle(TaskCardButtonStyle(model: model, id: task.id, opensTask: true)).help(
-                    task.title + ", " + model.preparationLabel)
+                    task.title + ", " + label)
             } else if task.customCompact == true || shortcut != nil {
                 HStack(spacing: 6) {
                     HTMLCardView(
@@ -305,26 +306,15 @@ struct CalmStrip: View {
     @ObservedObject var model: AppModel
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        Group {
-            if model.settings.compactLayout == .vertical {
-                VStack(spacing: 4) {
-                    toolbar.frame(width: 120, height: 28).modifier(StripSourceBounds(task: nil))
-                    ForEach(model.ambientTasks) { task in
-                        CalmTaskControl(model: model, task: task).modifier(StripSourceBounds(task: task.id))
-                            .transition(.opacity)
-                    }
-                }.padding(.vertical, 6).frame(width: 136)
-            } else {
-                HStack(spacing: 6) {
-                    toolbar.frame(width: 84, height: 28).modifier(StripSourceBounds(task: nil))
-                    ForEach(model.ambientTasks) { task in
-                        CalmTaskControl(model: model, task: task).modifier(StripSourceBounds(task: task.id))
-                            .transition(.opacity)
-                    }
-                }.padding(.horizontal, 8).frame(height: 44)
-            }
+        let layout = model.settings.compactLayout == .vertical
+            ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+        layout {
+            compactToolbar
+            tasks
         }
+        .frame(width: model.fullCompactSize.width, height: model.fullCompactSize.height)
         .coordinateSpace(name: "compactStrip")
+        .id(model.settings.compactLayout)
         .onPreferenceChange(StripSourceBounds.Frames.self) { model.compactSourceFrames = $0 }
         .animation(CalmMotion.layout(reduced: model.motionReduced), value: model.ambientTasks.map(\.id))
         .background { WindowDragArea() }
@@ -333,6 +323,22 @@ struct CalmStrip: View {
             Button("Hide strip") { model.hide() }
         }
     }
+    private var tasks: some View {
+        ForEach(model.ambientTasks) { task in
+            CalmTaskControl(model: model, task: task).modifier(StripSourceBounds(task: task.id))
+                .transition(.opacity)
+        }
+    }
+
+    private var compactToolbar: some View {
+        toolbar.frame(width: model.settings.compactLayout == .vertical ? 120 : 84, height: 28)
+            .modifier(StripSourceBounds(task: nil, visible: !model.stackDimmed))
+            .opacity(model.stackDimmed ? 0 : 1)
+            .animation(CalmMotion.animation(reduced: model.motionReduced), value: model.stackDimmed)
+            .allowsHitTesting(!model.stackDimmed)
+            .accessibilityHidden(model.stackDimmed)
+    }
+
     var toolbar: some View {
         ZStack {
             Text(model.settings.compactLayout == .vertical ? "orvlet" : "")

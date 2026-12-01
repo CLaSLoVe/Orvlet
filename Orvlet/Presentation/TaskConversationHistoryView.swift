@@ -54,8 +54,7 @@ struct TaskConversationHistoryView: View {
                                         }
                                         ForEach(Array(model.conversationProgress.suffix(3).enumerated()), id: \.offset) { index, step in
                                             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                                                Image(systemName: step.contains(" · ") ? "exclamationmark.circle" : "circle.fill")
-                                                    .font(.system(size: step.contains(" · ") ? 10 : 4))
+                                                Image(systemName: "circle.fill").font(.system(size: 4))
                                                 Text(step.replacingOccurrences(of: " · ", with: ", ")).textSelection(.enabled)
                                             }
                                             .foregroundStyle(index == min(2, model.conversationProgress.count - 1) ? .primary : .secondary)

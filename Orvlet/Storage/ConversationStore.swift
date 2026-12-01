@@ -261,7 +261,7 @@ extension AppModel {
     }
     func submitTaskRequest(_ text: String, taskID: UUID, messageID: UUID? = nil, prepared: PreparedRequest? = nil) {
         guard restoreHistoryTask(taskID, showCard: false) else {
-            deliverReply(PipelineFailure.targetUnavailable.localizedDescription, kind: .needsInput, taskID: taskID)
+            deliverReply(PipelineFailure.targetUnavailable.localizedDescription, kind: .failure, taskID: taskID)
             return
         }
         if let owner = runOwning(taskID) {
