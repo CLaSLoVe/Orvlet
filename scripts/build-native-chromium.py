@@ -5,6 +5,7 @@ CEF's renderer sandbox stays enabled. The macOS application sandbox is disabled
 because the embedded browser starts its own sandboxed helper processes.
 """
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -22,8 +23,24 @@ from build_workspace import RUN_ENV, keep_debug_app, use_workspace
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 VERSION = '156.0.32+g3d1f4ab+chromium-156.0.8078.109'
-DIRECTORY = f'cef_binary_{VERSION}_macosarm64_minimal'
-SHA256 = '43848b43b76f4d27a177be18576e8cd94db5efa87009a6b7b07c6a4be91e15f9'
+
+
+@dataclass(frozen=True)
+class Distribution:
+    directory: str
+    archive_suffix: str
+    base_url: str
+    sha256: str
+
+
+DISTRIBUTIONS = {
+    'standard': Distribution(f'cef_binary_{VERSION}_macosarm64_minimal', '.tar.bz2',
+                             'https://cef-builds.spotifycdn.com/',
+                             '43848b43b76f4d27a177be18576e8cd94db5efa87009a6b7b07c6a4be91e15f9'),
+    'media': Distribution('cef_binary_8078_macos_arm64', '.tar.xz',
+                          'https://github.com/obs-rust/cef/releases/download/8078/',
+                          '2ddd78dd796af956728984747aaba4d859658354f00c6035be975b9f322f95cb'),
+}
 
 
 def run(*args, **kwargs):
@@ -51,7 +68,7 @@ def source_check():
     print(f'PASS: {count} application/build/test sources checked for credential artifacts.', flush=True)
 
 
-def bundle_check(app, cef_archive):
+def bundle_check(app, cef_archive, directory):
     """Public upstream URL/filter examples trigger secret-pattern heuristics.
 
     Trust only byte-identical files from the SHA-256-pinned CEF archive.
@@ -60,7 +77,7 @@ def bundle_check(app, cef_archive):
     from credential_check import inspect
     expected = {}
     with tarfile.open(cef_archive) as archive:
-        prefix = DIRECTORY + '/Release/Chromium Embedded Framework.framework/'
+        prefix = directory + '/Release/Chromium Embedded Framework.framework/'
         for item in archive:
             if item.isfile() and item.name.startswith(prefix):
                 with archive.extractfile(item) as data:
@@ -101,6 +118,8 @@ def main():
     parser.add_argument('--output', type=pathlib.Path, help='Separate Release application destination; never launched')
     parser.add_argument('--build-root', type=pathlib.Path,
                         help='Isolated native/Xcode build directory for concurrent work')
+    parser.add_argument('--cef', choices=DISTRIBUTIONS, default='standard',
+                        help='CEF distribution. The media build enables H.264/AAC on Chromium 156.0.8078.48.')
     args = parser.parse_args()
     keep_debug = args.build_root is None and args.configuration == 'Debug'
     with tempfile.TemporaryDirectory(prefix='native-', dir=os.environ[RUN_ENV]) as temporary:
@@ -116,21 +135,22 @@ def build_app(args, parser, scratch, keep_debug):
     os.environ.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
     cache = ROOT / '.local/cef'
     cache.mkdir(parents=True, exist_ok=True)
-    archive = cache / (DIRECTORY + '.tar.bz2')
-    download = scratch / 'cef-download.tar.bz2'
+    distribution = DISTRIBUTIONS[args.cef]
+    archive = cache / (distribution.directory + distribution.archive_suffix)
+    download = scratch / archive.name
     candidate = archive
     if not archive.exists():
-        url = 'https://cef-builds.spotifycdn.com/' + urllib.parse.quote(archive.name)
+        url = distribution.base_url + urllib.parse.quote(archive.name)
         urllib.request.urlretrieve(url, download)
         candidate = download
     with candidate.open('rb') as data:
         digest = hashlib.file_digest(data, 'sha256').hexdigest()
-    if digest != SHA256:
+    if digest != distribution.sha256:
         raise RuntimeError('CEF archive checksum mismatch')
     if candidate == download:
         download.replace(archive)
-    dep = scratch / DIRECTORY
-    run('tar', '-xjf', archive, '-C', scratch)
+    dep = scratch / distribution.directory
+    run('tar', '-xf', archive, '-C', scratch)
     build = args.build_root / 'native-clang'
     build.mkdir(parents=True, exist_ok=True)
     flags = ['xcrun', 'clang++', '-std=c++20', '-mmacosx-version-min=14.0',
@@ -175,12 +195,13 @@ def build_app(args, parser, scratch, keep_debug):
     licenses = app / 'Contents/Resources/ChromiumLicenses'
     licenses.mkdir(parents=True, exist_ok=True)
     run('cp', dep / 'LICENSE.txt', licenses / 'CEF.txt')
-    bundle_check(app, archive)
+    bundle_check(app, archive, distribution.directory)
     run('codesign', '--force', '--deep', '--sign', os.environ.get('ORVLET_SIGNING_IDENTITY', '-'),
         '--entitlements', ROOT / 'Orvlet/OrvletBrowserHost.entitlements', app)
     run('codesign', '--verify', '--deep', '--strict', app)
     if args.configuration == 'Release':
-        destination = args.output or ROOT / 'dist/Orvlet-Chromium.app'
+        default_name = 'Orvlet-Chromium.app' if args.cef == 'standard' else 'Orvlet-Chromium-Media.app'
+        destination = args.output or ROOT / 'dist' / default_name
         if destination.resolve() == ROOT / 'dist/Orvlet.app' and destination.exists():
             from app_backup import rotate
             rotate(ROOT, destination)

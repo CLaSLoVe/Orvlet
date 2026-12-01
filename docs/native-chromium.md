@@ -4,6 +4,8 @@
 
 This distribution is currently Apple silicon only. The build pins and verifies CEF 156.0.32 / Chromium 156.0.8078.109. It ships without browser extensions.
 
+The optional `--cef media` build uses the SHA-256-pinned macOS arm64 archive from the [obs-rust CEF 8078 release](https://github.com/obs-rust/cef/releases/tag/8078). It decodes H.264 and AAC directly in Chromium. The archive contains Chromium 156.0.8078.48, which predates security updates in the standard distribution. Its default Release output is `dist/Orvlet-Chromium-Media.app`. Both builds use the same Orvlet profile location.
+
 ## Presentation and ownership
 
 Each task owns one browser and native child view. Opening the source attaches that view to the existing Orvlet shell; returning to the card parks it in an Orvlet-owned, nonactivating panel outside the desktop. Playback and agent operations continue against the same page. This path does not use headless mode, JPEG screencasting, or remote pointer/text forwarding. CDP remains the agent/control interface.
@@ -47,6 +49,12 @@ Run native builds and checks outside the execution sandbox:
 ```sh
 python3 scripts/check.py --native native-browser state-machines
 python3 scripts/build-native-chromium.py Release
+```
+
+To exercise media compatibility before changing the pinned engine, run the following background check with network access. It opens the Bilibili recording “DREAM FUNK” and the YouTube recording “Me at the zoo” in separate Orvlet pages and checks their identity, duration, decoded audio and video, playback progress and pause. To include the installed AdGuard package, set `ORVLET_TEST_ADGUARD_DIR` to its unpacked extension directory. The check imports a copy into its temporary profile.
+
+```sh
+python3 scripts/check.py --native --cef media native-video
 ```
 
 The build scans application/build/test sources, verifies packaged third-party files byte-for-byte against SHA-256-pinned public archives, and scans every other bundled file with the unchanged credential guard. It signs and verifies the separate output bundle, and never launches or replaces the user's running application.

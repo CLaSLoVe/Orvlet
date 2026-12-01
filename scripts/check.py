@@ -24,6 +24,7 @@ SUITES = {
     'state-machines': ('--state-machine-check', 'orvlet-state-machine-checks.json'),
     'system-browser': ('--system-browser-check', 'orvlet-system-browser-checks.json'),
     'native-browser': ('--native-browser-check', 'orvlet-native-browser-checks.json'),
+    'native-video': ('--native-browser-check', 'orvlet-native-video-checks.json'),
     'model-api': ('--model-api-check', 'orvlet-model-api-checks.json'),
     'local-data': ('--local-data-check', 'orvlet-local-data-checks.json'),
     'builtin-cards': ('--builtin-cards-check', 'orvlet-builtin-cards-checks.json'),
@@ -61,6 +62,7 @@ def main() -> int:
     build_mode = parser.add_mutually_exclusive_group()
     build_mode.add_argument('--skip-build', action='store_true')
     build_mode.add_argument('--native', action='store_true', help='Build and test native Chromium in a temporary directory')
+    parser.add_argument('--cef', choices=['standard', 'media'], help='Select the CEF distribution for --native')
     parser.add_argument('--app', type=Path, help='Explicit native test executable')
     parser.add_argument('--generative-latency', type=Path, metavar='REPORT_DIR',
                         help='Opt in to a live provider benchmark with synthetic requests in offscreen windows')
@@ -71,16 +73,19 @@ def main() -> int:
     parser.add_argument('--show-ui', action='store_true', help='Explicitly allow test windows and focus changes')
     parser.add_argument('suites', nargs='*', help=', '.join(SUITES))
     args = parser.parse_args()
+    if args.cef and not args.native:
+        parser.error('--cef requires --native')
     if not args.generative_latency and (args.latency_case or args.latency_repeats != 1):
         parser.error('Latency options require the live benchmark')
     if args.generative_latency and (args.full or args.suites or args.show_ui):
         parser.error('Run the background live benchmark separately from local suites')
     if args.full and args.suites:
         parser.error('Choose --full or explicit suites, not both')
-    selected = list(dict.fromkeys(args.suites or (list(SUITES) if args.full and args.show_ui else BACKGROUND_SUITES)))
+    offline_suites = [name for name in SUITES if name != 'native-video']
+    selected = list(dict.fromkeys(args.suites or (offline_suites if args.full and args.show_ui else BACKGROUND_SUITES)))
     if any(name not in SUITES for name in selected):
         parser.error('Only local suite names are accepted: ' + ', '.join(SUITES))
-    if not args.show_ui and any(name not in (*BACKGROUND_SUITES, 'system-browser', 'native-browser') for name in selected):
+    if not args.show_ui and any(name not in (*BACKGROUND_SUITES, 'system-browser', 'native-browser', 'native-video') for name in selected):
         parser.error('This suite may show windows. Use background suites by default; --show-ui is an explicit opt-in.')
     def interrupted(signum, frame):
         raise KeyboardInterrupt
@@ -100,7 +105,8 @@ def main() -> int:
         build_root = Path(temporary)
         if args.native:
             subprocess.run([sys.executable, str(ROOT / 'scripts/build-native-chromium.py'),
-                            'Debug', '--build-root', temporary], cwd=ROOT, check=True)
+                            'Debug', '--build-root', temporary, *(['--cef', args.cef] if args.cef else [])],
+                           cwd=ROOT, check=True)
         else:
             subprocess.run([str(ROOT / 'scripts/build.sh'), 'Debug'], cwd=ROOT, check=True,
                            env={**os.environ, 'ORVLET_DERIVED_DATA': temporary})
@@ -154,7 +160,10 @@ def run_suites(args, parser, selected, app):
                 try:
                     command = [str(app), flag] + ([] if args.show_ui else ['--background-checks'])
                     count = 0
-                    profile_dir = native_check_profile() if name == 'native-browser' else tempfile.TemporaryDirectory(prefix='orvlet-native-check-')
+                    native = name in ('native-browser', 'native-video')
+                    profile_dir = native_check_profile() if native else tempfile.TemporaryDirectory(prefix='orvlet-native-check-')
+                    if name == 'native-video':
+                        command.append('--verify-live-video')
                     with profile_dir as profile:
                         for phase in range(4 if name == 'native-browser' else 1):
                             phase_started = time.time()
@@ -166,7 +175,7 @@ def run_suites(args, parser, selected, app):
                                     if phase == 3: phase_flags.append('--verify-saved-logins')
                                     subprocess.run(command + phase_flags, cwd=ROOT,
                                         env={**os.environ, 'ORVLET_NATIVE_CHECK_PROFILE': profile,
-                                             **({'TMPDIR': str(Path(profile).parent)} if name == 'native-browser' else {})},
+                                             **({'TMPDIR': str(Path(profile).parent)} if native else {})},
                                         stdout=suite_log, stderr=suite_log, timeout=240, check=True)
                                 finally:
                                     native_log = Path(profile) / 'chromium.log'
