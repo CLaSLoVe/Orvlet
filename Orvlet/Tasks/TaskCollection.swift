@@ -155,6 +155,9 @@ extension AppModel {
         if let data = preferences.data(forKey: "sideTasks.v1") {
             sideTasks = shelfArchive.read(data)
         }
+        if let pending = preferences.stringArray(forKey: "pendingTaskDeletion.v1") {
+            finishHistoryDeletion(Set(pending.compactMap(UUID.init(uuidString:))))
+        }
         for artifact in work.snapshot.artifacts.values {
             guard var task = artifact.native, !sideTasks.contains(where: { $0.id == task.id }) else { continue }
             task.hidden = true

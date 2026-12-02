@@ -125,7 +125,8 @@ class Handler(BaseHTTPRequestHandler):
   elif self.path.endswith('/systemone') and 'route' in request['questions']:
    answers={}
    for name,q in request['questions'].items():
-    selected={'route':'task_0','budget':'low','control':'pause','capability':'control','instance':'automatic'}[name]
+    selected={'route':'task_0' if 'task_0' in q['criteria'] else 'new','budget':'low','control':'pause','capability':'control',
+              'instance':'automatic','family':'control','group':'single','delivery':'unspecified','cardScope':'ordinary'}[name]
     answers[name]={'type':'choice','choice':selected,'confidence':1,'probabilities':{k:1 if k==selected else 0 for k in q['criteria']}}
    result={'answers':answers}
   elif self.path.endswith('/systemone'):

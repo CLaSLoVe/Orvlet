@@ -116,6 +116,9 @@ extension AppModel {
         }
     }
     private func taskIssueOwners(_ id: UUID) -> [UUID] {
+        if let backing = work.view(id), backing.resourceOnly == true {
+            return work.snapshot.views.values.filter { $0.closed != true && $0.artifacts.contains(backing.selected) }.map(\.id)
+        }
         if sideTasks.contains(where: { $0.id == id }) { return [id] }
         return work.snapshot.views.values.filter { $0.artifacts.contains(id) && $0.closed != true }.map(\.id)
     }

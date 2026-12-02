@@ -57,6 +57,24 @@ struct ModelOptions: Codable, Equatable {
     var parameters = ""
     var headers = ""
 
+    var requestParameters: [String: Any] {
+        get throws { try object(parameters, label: "Request parameters") }
+    }
+    var requestsUltrafast: Bool {
+        (try? requestParameters["service_tier"] as? String) == "ultrafast"
+    }
+    mutating func setUltrafast(_ enabled: Bool) throws {
+        var fields = try requestParameters
+        if enabled {
+            fields["service_tier"] = "ultrafast"
+        } else if fields["service_tier"] as? String == "ultrafast" {
+            fields.removeValue(forKey: "service_tier")
+        } else {
+            return
+        }
+        parameters = fields.isEmpty ? "" : String(decoding: try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys), as: UTF8.self)
+    }
+
     func object(_ source: String, label: String) throws -> [String: Any] {
         if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [:] }
         guard let data = source.data(using: .utf8),
@@ -77,7 +95,7 @@ struct ModelOptions: Codable, Equatable {
         if !timeout.isEmpty, Double(timeout).map({ $0.isFinite && $0 > 0 && $0 <= 3600 }) != true {
             throw AppError.message("Timeout must be between 0 and 3600 seconds, or blank.")
         }
-        let parameters = try object(parameters, label: "Request parameters")
+        let parameters = try requestParameters
         // The host owns conversation state and tool definitions. Overrides tune the wire protocol,
         // never silently replace the task or turn on a stream this client cannot consume.
         for key in [

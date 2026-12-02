@@ -153,7 +153,12 @@ enum ModelWire {
             body[field] = limit
         }
         if let temperature = Double(options.temperature) { body["temperature"] = temperature }
-        return merge(body, overrides: try options.object(options.parameters, label: "Request parameters"))
+        var overrides = try options.requestParameters
+        if overrides["service_tier"] as? String == "ultrafast", ModelProvider.provider(for: endpoint) == .gpt,
+            !ModelProvider.ultrafastModels.contains(endpoint.model) {
+            overrides.removeValue(forKey: "service_tier")
+        }
+        return merge(body, overrides: overrides)
     }
 
     /// Recursive overrides; null explicitly omits a default, for compatibility with lean gateways.

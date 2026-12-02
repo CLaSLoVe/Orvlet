@@ -29,6 +29,8 @@ final class AgentController {
     var retainedReading: String?
     var retainedSnapshot: TaskSurface?
     var activeTaskID = UUID()
+    // A scoped pass runs the ordinary executor against one pre-authorized card.
+    var focusedEditID: UUID?
     var attemptedTaskWork = false
     var attemptedCode = false
     var taskSurfaceReady = false
@@ -58,6 +60,7 @@ final class AgentController {
     #if DEBUG
         var waitingForDecision: Bool { decisionTask != nil }
         var interpretationOverride: ((String) async throws -> RequestIntent)?
+        var placementCompletionOverride: (([[String: Any]]) async throws -> [String: Any])?
         var completionOverride: (([[String: Any]]) async throws -> [String: Any])?
     #endif
     private func resetTurnEvidence(_ prepared: PreparedRequest?) {
@@ -139,9 +142,11 @@ final class AgentController {
         steeringRevision += 1
     }
     init(model: AppModel) { self.model = model }
-    func run(_ text: String, receivedAt: Date = Date(), taskID: UUID? = nil, prepared: PreparedRequest? = nil)
+    func run(_ text: String, receivedAt: Date = Date(), taskID: UUID? = nil, prepared: PreparedRequest? = nil,
+             editing target: UUID? = nil)
         async throws -> String
     {
+        let entryRevision = steeringRevision
         resetTurnEvidence(prepared)
         try Task.checkCancellation()
         let ownsContext = model.activeRequest == nil
@@ -168,7 +173,6 @@ final class AgentController {
         pendingSurface = nil
         failureReason = nil
         unresolvedCalendar = false
-        interfaceTicket = model.beginTaskRevision(activeTaskID, .interface)
         defer { if let ticket = interfaceTicket { model.taskRevisions.finish(ticket) } }
         try Task.checkCancellation()
         let previousClarification = taskID != nil && taskID == calendarClarificationTaskID ? calendarClarification : nil
@@ -200,7 +204,7 @@ final class AgentController {
             decisionTask = nil
             interpretationTask?.cancel()
             interpretationTask = nil
-            pendingMessages.removeAll()
+            if target == nil || entryRevision == steeringRevision { pendingMessages.removeAll() }
         }
         let connection = model.settings.mainConnection
         requestEndpoint = connection.endpoint
@@ -228,6 +232,7 @@ final class AgentController {
         executionLedger = RequestExecutionLedger()
         while rounds < (recovery.switched ? 20 : 16) {
             try Task.checkCancellation()
+            if target != nil, entryRevision != steeringRevision { throw CancellationError() }
             if !pendingMessages.isEmpty {
                 pendingMessages.removeAll()
                 needsOwner = true
@@ -238,7 +243,11 @@ final class AgentController {
                 model.transitionRequest(to: .understanding)
                 let revision = steeringRevision
                 let routing = Task { @MainActor in
-                    try await self.understand(self.currentRequest, clarification: previousClarification, key: key)
+                    if let target {
+                        return RequestIntent(kind: .general, targetTaskID: target.uuidString,
+                            placement: CardPlacement(layout: .existing, members: [], context: [target]))
+                    }
+                    return try await self.understand(self.currentRequest, clarification: previousClarification, key: key)
                 }
                 interpretationTask = routing
                 let owner: RequestIntent
@@ -257,6 +266,17 @@ final class AgentController {
                     completed = true
                     return question
                 }
+                if let scope = owner.cardEditScope {
+                    do {
+                        let reply = try await applyCardEdits(scope, request: currentRequest, receivedAt: receivedAt)
+                        guard revision == steeringRevision else { continue }
+                        completed = true
+                        return reply
+                    } catch {
+                        if revision != steeringRevision { continue }
+                        throw error
+                    }
+                }
                 // Local drafts are proposals. Only the scoped tool executor can publish one.
                 requestIntent = owner
                 localArguments = owner.placement?.localSequence?.arguments(request: currentRequest)
@@ -270,10 +290,10 @@ final class AgentController {
                         completed = true
                         return ""
                     }
-                    guard model.restoreHistoryTask(id, showCard: false),
+                    guard target != nil || model.restoreHistoryTask(id, showCard: false),
                         let task = model.sideTasks.first(where: { $0.id == id })
                     else { throw PipelineFailure.targetUnavailable }
-                    model.adoptRequestTask(.init(id: id, kind: task.kind))
+                    if target == nil { model.adoptRequestTask(.init(id: id, kind: task.kind)) }
                     activeTaskID = id
                     if let index = model.sideTasks.firstIndex(where: { $0.id == id }) {
                         model.sideTasks[index].terminalLabel = nil
@@ -282,8 +302,10 @@ final class AgentController {
                     }
                     if let old = interfaceTicket { model.taskRevisions.finish(old) }
                     interfaceTicket = model.beginTaskRevision(id, .interface)
+                } else if interfaceTicket == nil {
+                    interfaceTicket = model.beginTaskRevision(activeTaskID, .interface)
                 }
-                if RequestRun.current?.editsInterface == true, let id = model.activeRequest?.owner?.id,
+                if target == nil, RequestRun.current?.editsInterface == true, let id = model.activeRequest?.owner?.id,
                     let ticket = interfaceTicket {
                     do {
                         try await model.reviseTaskInterface(id, instruction: currentRequest, userEdit: true,
@@ -301,6 +323,10 @@ final class AgentController {
                     }
                 }
                 turns = model.taskConversation(owner.targetTaskID.flatMap(UUID.init(uuidString:)))
+                if let target {
+                    turns = scopedEditContext(target)
+                    requestedDelivery = .card
+                }
                 if let task = model.sideTasks.first(where: { $0.id == activeTaskID }), model.activeRequest?.owner != nil
                 {
                     turns.append([
@@ -660,6 +686,10 @@ final class AgentController {
             }
             guard revision == steeringRevision else { continue }
             if !batchFailed, let terminal {
+                if target != nil, !terminal.needsInput && !taskSurfaceReady && taskControlReceipt == nil {
+                    turns.append(["role":"system", "content":"This card still needs a checked edit. A read, answer or acknowledgement cannot complete it."])
+                    continue
+                }
                 completed = true
                 return terminal.reply
             }

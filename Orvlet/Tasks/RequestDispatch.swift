@@ -114,6 +114,7 @@ extension AppModel {
         run.receivedAt = receivedAt ?? messageID.flatMap { id in messages.first { $0.id == id }?.date } ?? Date()
         #if DEBUG
             run.agent.interpretationOverride = agent.interpretationOverride
+            run.agent.placementCompletionOverride = agent.placementCompletionOverride
             run.agent.completionOverride = agent.completionOverride
         #endif
         commandRuns.append(run)
@@ -135,8 +136,9 @@ extension AppModel {
         agentTask = Task {
             defer {
                 if taskFailed, let page = requestPageID { adaptive.suspendAutomaticUpdates(page) }
+                let owner = activeRequest?.replyTaskID ?? activeRequest?.owner?.id ?? activeRequest?.placeholderID
                 let status = finishAmbientRequest()
-                work.finish(goalID: run.goalID, runID: run.runID, status: status)
+                work.finish(goalID: run.goalID, runID: run.runID, status: status, taskID: owner)
                 if browserRun === run { browserRun = nil }
                 commandRuns.removeAll { $0 === run }
                 if commandRuns.isEmpty { idleRun = run; taskRanking.schedule() }

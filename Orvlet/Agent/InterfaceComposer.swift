@@ -182,7 +182,7 @@ final class InterfaceComposer {
             ["role": "user", "content": JSONText.encode(context)],
         ]
         return try await StructuredResponse.generate(
-            name: "compose_ui", messages: messages, schema: schema,
+            name: "compose_ui", messages: model.interfaceMemory.applyingCardRules(to: messages), schema: schema,
             complete: { messages, tools, required in
                 try await ModelClient.complete(
                     endpoint: connection.endpoint, key: key, messages: messages, tools: tools, reasoning: false,

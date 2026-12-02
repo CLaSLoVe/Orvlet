@@ -47,6 +47,16 @@ final class SessionStore {
         entries = Array(entries.prefix(24))
         if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: "sessions.v1") }
     }
+    /// An old URL-only resume point must not recreate a deleted task on launch.
+    func identifyLegacyOwners(_ owners: [String: UUID]) {
+        var changed = false
+        for index in entries.indices where entries[index].taskID == nil {
+            guard let owner = owners[entries[index].url] else { continue }
+            entries[index].taskID = owner
+            changed = true
+        }
+        if changed, let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: "sessions.v1") }
+    }
     func clear() {
         entries = []
         defaults.removeObject(forKey: "sessions.v1")

@@ -18,6 +18,18 @@ desktop session. The project targets macOS 14. Open `Orvlet.xcodeproj`, select t
 open .build/Build/Products/Debug/Orvlet.app
 ```
 
+The build scripts and `scripts/check.py` give each run a private workspace.
+Standalone Debug builds keep the app at its usual path. Checks retain their
+reports and screenshots. The runner removes its compiler output and temporary
+test profiles on success, failure or cancellation. A later invocation reclaims
+interrupted workspaces after their processes exit. Explicit build directories
+(`--build-root` or `ORVLET_DERIVED_DATA`) belong to the caller.
+
+Native builds keep the verified CEF download for offline reuse and unpack it
+for each run. Replacing the primary release retains the two latest rollback
+bundles in `.local/build-backups`. User-installed extensions live in the local
+Chromium profile, outside the build workspace.
+
 No model credentials or signing account are required to compile or run local
 fixture checks. Configure your own provider in **Settings → Models** for real
 requests. Review access in **Settings → Access**. The project uses Xcode's

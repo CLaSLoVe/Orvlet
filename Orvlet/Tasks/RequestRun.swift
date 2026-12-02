@@ -25,6 +25,7 @@ final class RequestRun {
     var context: TaskRequestContext?
     var reviewedReadings = Set<String>()
     var editsInterface = false
+    var editingCards = Set<UUID>()
     var conversationReference: UUID?
     var assignment: CardAssignment?
     var attachments: [String: String] = [:]
@@ -64,7 +65,7 @@ final class RequestRun {
         initialCandidates = forceNewTask ? [] : Set((model.sideTasks + model.archivedTaskHistory).map(\.id))
     }
     func owns(_ id: UUID) -> Bool {
-        context?.owner?.id == id || context?.placeholderID == id
+        context?.owner?.id == id || context?.placeholderID == id || editingCards.contains(id)
     }
 }
 

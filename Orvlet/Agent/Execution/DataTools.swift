@@ -199,7 +199,13 @@ extension AgentController {
             var spec: APIDataSpec
             let omitted: Int
             do {
-                (spec, omitted) = try Self.dataRecipe(object, language: model.settings.preferredInterfaceLanguage)
+                var recipe = object
+                if let id = focusedEditID, let existing = model.sideTasks.first(where: { $0.id == id })?.taskSurface?.apiData {
+                    let encoded = try JSONEncoder().encode(existing)
+                    let defaults = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] ?? [:]
+                    recipe.merge(defaults) { requested, _ in requested }
+                }
+                (spec, omitted) = try Self.dataRecipe(recipe, language: model.settings.preferredInterfaceLanguage)
             } catch {
                 // No transport or side effect has run: repair a recipe contract, not an external failure.
                 if let decoding = ToolArgumentError.decoding(error) {
@@ -217,7 +223,17 @@ extension AgentController {
             })?.taskSurface
             if retainedSurface?.apiData?.customLayout == true { spec.customLayout = true }
             try requireAvailableSource(try spec.requestURL().absoluteString)
-            let reading = try await model.apiData.acquire(spec, previous: sourceEvidence) { self.sourceEvidence = $0 }
+            let scopedArtifact = focusedEditID.flatMap { model.work.view($0)?.selected }.flatMap(model.work.artifact)
+            let reading: APIDataService.Reading
+            if let artifact = scopedArtifact, artifact.source == (try spec.requestURL().absoluteString),
+                let data = artifact.evidence, let json = try? JSONSerialization.jsonObject(with: data),
+                sourceEvidence == nil, !requestIntent.requiresFreshData, spec.maxAgeSeconds == nil {
+                let sample = APIDataService.Sample(url: try spec.requestURL().absoluteString, checked: artifact.checked, response: json)
+                reading = try await model.apiData.read(spec, from: sample)
+                sourceEvidence = sample
+            } else {
+                reading = try await model.apiData.acquire(spec, previous: sourceEvidence) { self.sourceEvidence = $0 }
+            }
             recovery.sourceSucceeded()
             try Task.checkCancellation()
             guard revision == steeringRevision else { return ["superseded": true] }
@@ -291,6 +307,12 @@ extension AgentController {
             let retained = retainedSurface?.apiData?.customLayout == true && retainedSurface?.markup.matchesLanguage(model.settings.preferredInterfaceLanguage) == true ? retainedSurface?.markup : nil
             try Task.checkCancellation()
             guard revision == steeringRevision else { return ["superseded": true] }
+            if let viewID = focusedEditID {
+                guard omitted == 0, let original = scopedArtifact, let sample = sourceEvidence else {
+                    throw ToolArgumentError(path: "$.source", issue: "Keep this card's source and bind every requested component.")
+                }
+                return try commitScopedDataEdit(spec, state: state, sample: sample, original: original, viewID: viewID)
+            }
             retainedSnapshot = nil
             retainedReading = spec.readingSummary(title: title, state: state)
             // The result commits before rendering. A failed view cannot erase it,

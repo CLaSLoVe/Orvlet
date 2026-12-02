@@ -33,7 +33,7 @@ enum Diagnostics {
                 "cancelled", "type", "category", "argumentKeys", "contentLength", "paused", "origin", "held",
                 "waitingForInterface", "restoringPlayback", "revision", "playing", "currentTime", "promptBytes",
                 "toolBytes", "toolCount", "route",
-                "routeKnown", "methodCount", "candidateCount", "reused", "reasonCode", "budget", "capability",
+                "routeKnown", "methodCount", "candidateCount", "cardCount", "matchedCount", "reused", "reasonCode", "budget", "capability",
                 "question", "threshold", "choice", "accepted", "confidence", "selectedProbability",
                 "directControl", "cardReuse", "messageBytes", "inputBytes", "responseBytes",
                 "inputTokens", "outputTokens", "totalTokens", "model", "host", "modelCallID",

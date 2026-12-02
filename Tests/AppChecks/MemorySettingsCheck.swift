@@ -41,7 +41,7 @@ enum MemorySettingsCheck {
         func press(_ identifier: String) async throws {
             for _ in 0..<20 {
                 view.layoutSubtreeIfNeeded()
-                if let button = accessibleElement(identifier, in: view),
+                if let button = DebugHarness.accessibleElement(identifier, in: view),
                    button.responds(to: NSSelectorFromString("accessibilityFrame")),
                    let frame = (button.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue,
                    !frame.isEmpty {
@@ -66,7 +66,7 @@ enum MemorySettingsCheck {
             throw AppError.message("Settings control missing: " + identifier)
         }
         try await press("review-saved-memory")
-        try require(accessibleElement("forget-" + entry.id, in: view) != nil,
+        try require(DebugHarness.accessibleElement("forget-" + entry.id, in: view) != nil,
                     "Settings displays a separate control for the website observation")
         for appearance in [AppAppearance.light, .dark] {
             model.settings.appearance = appearance
@@ -103,7 +103,10 @@ enum MemorySettingsCheck {
         return checks
     }
 
-    private static func accessibleElement(_ identifier: String, in node: NSObject, depth: Int = 0) -> NSObject? {
+}
+
+extension DebugHarness {
+    static func accessibleElement(_ identifier: String, in node: NSObject, depth: Int = 0) -> NSObject? {
         guard depth < 32 else { return nil }
         if node.responds(to: NSSelectorFromString("accessibilityIdentifier")),
            node.value(forKey: "accessibilityIdentifier") as? String == identifier { return node }

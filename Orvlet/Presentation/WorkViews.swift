@@ -161,6 +161,7 @@ extension AppModel {
     func presentWork(_ ids: [UUID], layout: WorkView.Layout, title: String, destination: UUID? = nil, reminder: CardReminderRule? = nil) throws -> [UUID] {
         guard !ids.isEmpty, ids.count <= 6, Set(ids).count == ids.count,
             ids.allSatisfy({ work.artifact($0) != nil }) else { throw AppError.message("Select one to six retained results.") }
+        if let destination, work.view(destination)?.resourceOnly == true { throw PipelineFailure.targetUnavailable }
         // Grouping one result must preserve its controls, not turn a working
         // tool into a passive summary of itself.
         let layout: WorkView.Layout = ids.count == 1 ? .single : layout
@@ -169,12 +170,16 @@ extension AppModel {
         for (index, group) in groups.enumerated() {
             let target = index == 0 ? destination : nil
             let existing = target.flatMap { work.view($0) }.flatMap { $0.layout == layout && $0.artifacts == group ? $0 : nil }
-                ?? work.snapshot.views.values.first { $0.layout == layout && $0.artifacts == group }
+                ?? work.snapshot.views.values.first { $0.resourceOnly != true && $0.layout == layout && $0.artifacts == group }
             let id = target ?? existing?.id ?? UUID()
             let artifact = work.artifact(group[0])!
-            let view = WorkView(id: id, artifacts: group, selected: existing?.selected ?? group[0], layout: layout,
+            var view = WorkView(id: id, artifacts: group, selected: existing?.selected ?? group[0], layout: layout,
                 title: layout == .single ? artifact.title : title, markup: existing?.markup, height:existing?.height,
                 reminder: reminder ?? (existing?.id == id ? existing?.reminder : nil))
+            if RequestRun.current?.agent.focusedEditID == id, let previous = work.view(id) {
+                view.hidden = previous.hidden
+                view.markup = nil
+            }
             if layout == .single, let native = artifact.native {
                 try view.reminder?.validate(available: Set(native.state.keys))
             } else {
@@ -194,7 +199,7 @@ extension AppModel {
         RequestRun.current?.publishedViewIDs.formUnion(views.map(\.id))
         persistSideTasks()
         reconcileTasks()
-        onShow?()
+        if RequestRun.current?.agent.focusedEditID == nil { onShow?() }
         return views.map(\.id)
     }
 

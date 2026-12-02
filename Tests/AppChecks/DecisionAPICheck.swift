@@ -118,6 +118,28 @@ enum DecisionAPICheck {
                   "GPT-6 connection checks retain supported reasoning and the Responses tool envelope")
         let ordinary = try ModelWire.body(endpoint: official.toolCompatible, messages: [["role":"user","content":"Plan"]], tools: [tool], reasoning: true, requiredTool: nil, budget: .standard)
         try check(ordinary["reasoning"] == nil, "Ordinary GPT requests retain the provider's reasoning default")
+        try check(ordinary["service_tier"] == nil, "Existing GPT profiles keep their default processing tier")
+        var speed = official.toolCompatible
+        speed.options.parameters = #"{"max_output_tokens":2048}"#
+        try speed.options.setUltrafast(true)
+        speed = try JSONDecoder().decode(Endpoint.self, from: JSONEncoder().encode(speed))
+        func tier() throws -> String? {
+            try ModelWire.body(endpoint: speed, messages: [["role": "user", "content": "Check"]], tools: [],
+                               reasoning: false, requiredTool: nil, budget: .low)["service_tier"] as? String
+        }
+        for id in ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra"] {
+            speed.model = id
+            try check(try tier() == "ultrafast", "Saved Ultrafast preference reaches requests for " + id)
+        }
+        for id in ["gpt-6.1-terra", "gpt-6-luna", "unknown-model"] {
+            speed.model = id
+            try check(try tier() == nil, "Switching to " + id + " skips Ultrafast")
+        }
+        speed.model = official.model
+        try check(try tier() == "ultrafast", "Returning to Sol restores the chosen tier")
+        try speed.options.setUltrafast(false)
+        try check(try tier() == nil && speed.options.requestParameters["max_output_tokens"] as? Int == 2048,
+                  "Disabling Ultrafast restores default processing and preserves unrelated request parameters")
         var overridden = official
         overridden.options.parameters = #"{"reasoning_effort":"high","max_completion_tokens":2048}"#
         let converted = try overridden.toolCompatible.options.object(overridden.toolCompatible.options.parameters, label: "Parameters")
@@ -247,8 +269,10 @@ enum DecisionAPICheck {
         model.settings.main = Endpoint(baseURL: "https://api.openai.com/v1", model: "gpt-6.2-sol")
         model.settings.ensureProfiles()
         model.settings.profiles[0].name = "GPT"
-        for provider in ModelProvider.allCases {
+        let pages: [(ModelProvider, String)] = [(.gpt, "gpt-6.2-sol"), (.gpt, "gpt-6-luna"), (.custom, "my-model")]
+        for (provider, modelID) in pages {
             model.settings.selectModelProvider(provider)
+            model.settings.main.model = modelID
             if provider == .custom {
                 model.settings.main = Endpoint(baseURL: "https://example.com/v1", model: "my-model")
                 model.settings.storeActiveProfile()
@@ -263,11 +287,27 @@ enum DecisionAPICheck {
                 window.orderBack(nil)
                 view.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(250))
-                try await SideScreenCheck.snapshot(window, path: "/tmp/orvlet-models-\(provider.rawValue)-\(dark ? "dark" : "light").png")
-                window.orderOut(nil)
+                defer { window.orderOut(nil) }
+                let toggle = DebugHarness.accessibleElement("gpt-ultrafast", in: view)
+                if modelID == "gpt-6.2-sol" {
+                    guard let toggle, toggle.responds(to: #selector(NSAccessibilityProtocol.accessibilityPerformPress)),
+                          (toggle.value(forKey: "accessibilityValue") as? NSNumber)?.boolValue == false else {
+                        throw AppError.message("Expected an off Ultrafast switch on Sol")
+                    }
+                    _ = toggle.perform(#selector(NSAccessibilityProtocol.accessibilityPerformPress))
+                    try await Task.sleep(for: .milliseconds(100))
+                    let updated = DebugHarness.accessibleElement("gpt-ultrafast", in: view)
+                    guard (updated?.value(forKey: "accessibilityValue") as? NSNumber)?.boolValue == true else {
+                        throw AppError.message("Pressing the Ultrafast switch did not enable it")
+                    }
+                } else if toggle != nil {
+                    throw AppError.message("Unexpected Ultrafast switch on " + modelID)
+                }
+                let page = modelID == "gpt-6-luna" ? modelID : provider.rawValue
+                try await SideScreenCheck.snapshot(window, path: "/tmp/orvlet-models-\(page)-\(dark ? "dark" : "light").png")
             }
         }
-        return ["Complete GPT and Custom settings pages render offscreen at production size in both appearances without activation"]
+        return ["GPT and Custom settings render offscreen in both appearances. Sol's Ultrafast switch responds to a press and is absent for Luna and Custom."]
     }
 }
 #endif

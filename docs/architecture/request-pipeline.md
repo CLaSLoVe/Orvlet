@@ -79,6 +79,21 @@ future data has already arrived. A rejected presentation keeps the already verif
 interface failure separately. Failed result placeholders
 never start automatic interface decoration.
 
+For a new local interaction, placement can propose the initial value, inputs,
+actions and expanded detail in one model response. The host exercises the
+declared actions before the card appears. Both the fast draft and the full
+composer design the capsule around one frequent action and the expanded card
+around what someone needs to check, change or continue on the next use.
+When the user supplies an ordered workflow, the fast draft passes their steps
+to the same finite-state control as the full composer. It starts at the first
+step unless the user identifies another current step. Progress and navigation
+share the same stored index.
+
+A scalar journal is an optional host capability for recording quantities.
+Successful changes carry real local timestamps. Undo restores the previous
+quantity. A daily total rolls over on the local calendar day. Choose the full
+composer when entries need their own fields or the task needs external work.
+
 ## Operational evidence
 
 Normal builds keep the last 600 diagnostic events (stage, duration, category,

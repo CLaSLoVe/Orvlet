@@ -233,6 +233,7 @@
                     "HTTP errors show actionable provider details with credentials redacted")
             }
             checks += try await DecisionAPICheck.run()
+            checks += try await ScopedCardEditCheck.offline()
             return checks
         }
     }

@@ -510,155 +510,184 @@ struct CommandWindowView: View {
 struct CommandPanelView: View {
     @ObservedObject var model: AppModel
     @FocusState private var focused: Bool
-    @State private var confirmingClear = false
-    @State private var clearTaskID: UUID?
+    private struct HistoryDeletion {
+        let ids: Set<UUID>
+        let title: String
+    }
+    @State private var deletion: HistoryDeletion?
 
-    private var hasMessagesToClear: Bool {
-        if let id = model.conversationTaskID {
-            return model.messages.contains { $0.taskID == id }
-                || !(model.conversationDrafts[id] ?? "").isEmpty || !model.command.isEmpty
+    private var continuing: Bool { model.conversationHistoryVisible && model.conversationTaskID != nil }
+
+    private var composer: some View {
+        HStack(spacing: 12) {
+            if !continuing {
+                Image(systemName: "sparkle").font(.system(size: 19, weight: .light)).foregroundStyle(model.accent)
+            }
+            TextField(
+                model.conversationTaskID == nil ? "What can I take care of?" : "Continue this task…",
+                text: $model.command
+            )
+            .textFieldStyle(.plain).font(.system(size: continuing ? 14 : 17)).focused($focused).onSubmit(send)
+            if model.busy && (model.conversationTaskID == nil || model.conversationTaskID.flatMap(model.runOwning) != nil) {
+                Button {
+                    model.cancel()
+                } label: {
+                    Image(systemName: "stop.circle").font(.system(size: 18))
+                }.help("Stop current request")
+            }
+            Button { model.attachWorkFiles() } label: {
+                Image(systemName: "paperclip").font(.system(size: 15))
+            }.help("Attach local text files").accessibilityLabel("Attach local text files")
+            Button(action: send) {
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 22)).foregroundStyle(model.accent)
+            }
+            .disabled(
+                model.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || model.mainServiceState == "checking"
+            ).help("Send (⌥↩ starts a new task)")
+        }.buttonStyle(.plain).padding(.horizontal, continuing ? 12 : 20).frame(height: continuing ? 39 : 65)
+        .background {
+            if continuing { RoundedRectangle(cornerRadius: 11).fill(.primary.opacity(0.035)) }
         }
-        return !model.messages.isEmpty || !model.conversationDrafts.isEmpty
-            || !model.newTaskDraft.isEmpty || !model.command.isEmpty
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.conversationHistoryVisible && model.conversationTaskID == nil {
-                HStack {
-                    Text("Task history").font(.system(size: 17, weight: .medium, design: .rounded))
-                    Spacer()
-                    Button {
-                        model.selectChat(true)
-                    } label: {
-                        Image(systemName: "plus").frame(width: 28, height: 28)
-                    }.help("New task").accessibilityLabel("New task")
-                }.buttonStyle(.plain).padding(20)
-            } else {
-                HStack(spacing: 12) {
-                    Image(systemName: "sparkle").font(.system(size: 19, weight: .light)).foregroundStyle(model.accent)
-                    TextField(
-                        model.conversationTaskID == nil ? "What can I take care of?" : "Continue this task…",
-                        text: $model.command
-                    )
-                    .textFieldStyle(.plain).font(.system(size: 17)).focused($focused).onSubmit(send)
-                    if model.busy && (model.conversationTaskID == nil || model.conversationTaskID.flatMap(model.runOwning) != nil) {
-                        Button {
-                            model.cancel()
-                        } label: {
-                            Image(systemName: "stop.circle").font(.system(size: 18))
-                        }.help("Stop current request")
+            if let deletion {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(deletion.title).font(.system(size: 16, weight: .semibold, design: .rounded)).lineLimit(3)
+                    Text(deletion.ids.count == 1
+                        ? "This removes the card and permanently deletes its conversation. Other cards keep any results they share."
+                        : "This removes these cards and permanently deletes their conversations and saved task state.")
+                        .font(.system(size: 13)).lineSpacing(3).foregroundStyle(.secondary)
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { self.deletion = nil }
+                            .accessibilityIdentifier("cancel-history-deletion")
+                        Button("Delete", role: .destructive) {
+                            self.deletion = nil
+                            Task { await model.deleteHistoryTasks(deletion.ids) }
+                        }
+                        .accessibilityIdentifier("confirm-history-deletion")
                     }
-                    Button { model.attachWorkFiles() } label: {
-                        Image(systemName: "paperclip").font(.system(size: 15))
-                    }.help("Attach local text files").accessibilityLabel("Attach local text files")
-                    Button(action: send) {
-                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 22)).foregroundStyle(model.accent)
-                    }
-                    .disabled(
-                        model.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || model.mainServiceState == "checking"
-                    ).help("Send (⌥↩ starts a new task)")
-                }.buttonStyle(.plain).padding(20)
-            }
-            Divider().opacity(0.3)
-            if model.mainServiceState == "checking" {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Checking model connection…")
-                    Spacer()
                 }
-                .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.vertical, 8)
-            }
-            if let error = model.lastActionError {
-                Text(error).font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(
-                    .vertical, 6)
-            }
-            if model.conversationHistoryVisible {
-                TaskConversationHistoryView(model: model).frame(height: model.historyContentHeight)
-            } else if let task = model.editingInterfaceTask {
-                Text("Editing " + task.title).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 12)
-            } else if model.busy {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Taking care of it…")
-                    Spacer()
-                    Text("You can add a message").foregroundStyle(.tertiary)
-                }
-                .font(.system(size: 11)).padding(.horizontal, 20).padding(.vertical, 12)
-            } else if let last = model.visibleConversation.last(where: { !$0.isUser }) {
-                ScrollView {
-                    Text(last.text).font(.system(size: 13)).lineSpacing(4).textSelection(.enabled).frame(
-                        maxWidth: .infinity, alignment: .leading
-                    ).padding(.horizontal, 20).padding(.vertical, 14)
-                }
-                .frame(maxHeight: 110)
+                .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             } else {
-                HStack(spacing: 8) {
-                    suggestion("Play some music", symbol: "music.note", label: "Music")
-                    suggestion("Timer 12 minutes", symbol: "timer", label: "Timer")
-                    suggestion("Add a calendar event", symbol: "calendar", label: "Calendar")
-                    Spacer(minLength: 0)
-                }.padding(.horizontal, 20).padding(.vertical, 14)
+                panelContents
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background { WindowDragArea() }
+        .preferredColorScheme(model.settings.appearance.scheme).tint(model.accent)
+        .onAppear { focused = true }
+        .onChange(of: model.commandWindowHeight) { _, height in model.onCommandResize?(height) }
+        .onChange(of: model.commandFocusRequest) { _, _ in deletion = nil; focused = true }
+        .onExitCommand {
+            if deletion != nil { deletion = nil } else { model.selectChat(false) }
+        }
+    }
+
+    @ViewBuilder private var panelContents: some View {
+        if model.conversationHistoryVisible && !continuing {
             HStack {
-                Text(model.settings.shortcut.title + " to summon").foregroundStyle(.tertiary).overlay {
-                    WindowDragArea()
-                }
+                Text("Task history").font(.system(size: 17, weight: .semibold, design: .rounded))
                 Spacer()
+                Button { model.selectChat(true) } label: {
+                    Image(systemName: "plus").frame(width: 28, height: 28)
+                }.help("New task").accessibilityLabel("New task")
+            }.buttonStyle(.plain).padding(.horizontal, 20).frame(height: 62)
+            Divider().opacity(0.3)
+        } else if !continuing {
+            composer
+            Divider().opacity(0.3)
+        }
+        if model.mainServiceState == "checking" {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Checking model connection…")
+                Spacer()
+            }
+            .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.vertical, 8)
+        }
+        if let error = model.lastActionError {
+            Text(error).font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(
+                .vertical, 6)
+        }
+        if model.conversationHistoryVisible {
+            TaskConversationHistoryView(model: model) { item in
+                requestDeletion(item)
+            }.frame(maxHeight: model.historyContentHeight)
+            if continuing {
+                composer.padding(.horizontal, 14).padding(.vertical, 6)
+            }
+        } else if let task = model.editingInterfaceTask {
+            Text("Editing " + task.title).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 12)
+        } else if model.busy {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Taking care of it…")
+                Spacer()
+                Text("You can add a message").foregroundStyle(.tertiary)
+            }
+            .font(.system(size: 11)).padding(.horizontal, 20).padding(.vertical, 12)
+        } else if let last = model.visibleConversation.last(where: { !$0.isUser }) {
+            ScrollView {
+                Text(last.text).font(.system(size: 13)).lineSpacing(4).textSelection(.enabled).frame(
+                    maxWidth: .infinity, alignment: .leading
+                ).padding(.horizontal, 20).padding(.vertical, 14)
+            }
+            .frame(maxHeight: 110)
+        } else {
+            HStack(spacing: 8) {
+                suggestion("Play some music", symbol: "music.note", label: "Music")
+                suggestion("Timer 12 minutes", symbol: "timer", label: "Timer")
+                suggestion("Add a calendar event", symbol: "calendar", label: "Calendar")
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 20).padding(.vertical, 14)
+        }
+        HStack {
+            Text(model.settings.shortcut.title + " to summon").foregroundStyle(.tertiary).overlay {
+                WindowDragArea()
+            }
+            Spacer()
+            if model.conversationHistoryVisible {
                 Button {
-                    model.openTaskHistory()
-                } label: {
-                    Image(systemName: "clock.arrow.circlepath")
-                }.help("Task history").accessibilityLabel("Task history")
-                Button {
-                    clearTaskID = model.conversationTaskID
-                    confirmingClear = true
+                    if let id = model.conversationTaskID, let item = model.taskHistoryItems.first(where: { $0.id == id }) {
+                        requestDeletion(item)
+                    } else if model.conversationTaskID == nil {
+                        let ids = Set(model.taskHistoryItems.map(\.id))
+                        deletion = HistoryDeletion(ids: ids, title: ids.count == 1 ? "Delete the task in history?" : "Delete all \(ids.count) tasks in history?")
+                    }
                 } label: {
                     Image(systemName: "trash").frame(width: 24, height: 24).contentShape(Rectangle())
                 }
-                .disabled(!hasMessagesToClear || !model.canClearChatMessages)
-                .help(model.conversationTaskID == nil ? "Clear all chat messages…" : "Clear messages in this task…")
-                .accessibilityLabel(model.conversationTaskID == nil ? "Clear all chat messages" : "Clear task messages")
-                .accessibilityIdentifier("clear-chat-messages")
-                Button {
-                    model.onSettings?()
-                } label: {
-                    Image(systemName: "gearshape")
-                }.help("Settings")
-                Button {
-                    model.selectChat(false)
-                } label: {
-                    Text("esc").padding(.horizontal, 5).padding(.vertical, 2).background(
-                        .primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4))
-                }.help("Return to your work")
-            }.font(.system(size: 10)).buttonStyle(.plain).padding(.horizontal, 20).padding(.bottom, 12)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .animation(CalmMotion.animation(reduced: model.motionReduced), value: model.conversationHistoryVisible)
-            .background { WindowDragArea() }
-            .preferredColorScheme(model.settings.appearance.scheme).tint(model.accent)
-            .onAppear { focused = true }
-            .onChange(of: model.commandWindowHeight) { _, height in model.onCommandResize?(height) }
-            .onChange(of: model.commandFocusRequest) { _, _ in focused = true }
-            .onExitCommand { model.selectChat(false) }
-            .confirmationDialog(
-                clearTaskID == nil ? "Clear all chat messages?" : "Clear messages in this task?",
-                isPresented: $confirmingClear, titleVisibility: .visible
-            ) {
-                Button("Clear messages", role: .destructive) {
-                    if !model.clearChatMessages(taskID: clearTaskID) {
-                        model.lastActionError = "Wait for the current request to finish, then clear messages."
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(
-                    clearTaskID == nil
-                        ? "Saved messages and drafts will be removed. Tasks and built-in tools stay. This cannot be undone."
-                        : "Only this task’s messages and draft will be removed. The task and other conversations stay. This cannot be undone."
-                )
+                .disabled(model.taskHistoryItems.isEmpty)
+                .help(continuing ? "Delete this task and its history…" : "Delete all tasks in history…")
+                .accessibilityLabel(continuing ? "Delete this task" : "Delete all tasks in history")
+                .accessibilityIdentifier("delete-history-tasks")
+            } else {
+                Button { model.openTaskHistory() } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                }.help("Task history").accessibilityLabel("Task history")
             }
+            Button {
+                model.onSettings?()
+            } label: {
+                Image(systemName: "gearshape")
+            }.help("Settings")
+            Button {
+                model.selectChat(false)
+            } label: {
+                Text("esc").padding(.horizontal, 5).padding(.vertical, 2).background(
+                    .primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4))
+            }.help("Return to your work")
+        }.font(.system(size: 10)).buttonStyle(.plain).padding(.horizontal, 20).padding(.bottom, 12)
+    }
+
+    private func requestDeletion(_ item: TaskHistoryItem) {
+        focused = false
+        deletion = HistoryDeletion(ids: [item.id], title: "Delete “" + item.title + "”?")
     }
     func suggestion(_ text: String, symbol: String, label: String) -> some View {
         Button {

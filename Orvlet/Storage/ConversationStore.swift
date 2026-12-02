@@ -72,18 +72,19 @@ extension AppModel {
         var tasks = Dictionary(archivedTaskHistory.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         for task in sideTasks { tasks[task.id] = task }
         let ids = Set(tasks.keys).union(grouped.keys)
-        return ids.map { id in
+        return ids.filter { work.view($0)?.resourceOnly != true }.map { id in
             let task = tasks[id]
             let conversation = grouped[id] ?? []
             let active = sideTasks.first { $0.id == id }
+            let latest = conversation.last { $0.issueSource == nil }
             return TaskHistoryItem(
                 id: id,
                 title: task?.title
                     ?? String((conversation.first(where: { $0.isUser })?.text ?? "Earlier conversation").prefix(80)),
                 symbol: task?.symbol ?? "bubble.left",
-                preview: conversation.last?.text ?? task?.detail ?? "No messages yet",
-                updated: conversation.last?.date ?? task?.created ?? .distantPast,
-                state: active == nil ? "Closed" : active?.hidden == true ? "Hidden" : "Open")
+                preview: latest?.text ?? task.flatMap { $0.detail.isEmpty ? nil : $0.detail } ?? "No messages yet",
+                updated: latest?.date ?? task?.created ?? .distantPast,
+                state: active == nil || work.view(id)?.closed == true ? "Closed" : active?.hidden == true ? "Hidden" : "Open")
         }.sorted { $0.updated == $1.updated ? $0.id.uuidString < $1.id.uuidString : $0.updated > $1.updated }
     }
     var conversationTitle: String {
@@ -91,8 +92,10 @@ extension AppModel {
     }
     var historyContentHeight: Double {
         if conversationTaskID == nil { return min(260, max(140, Double(taskHistoryItems.count) * 58 + 16)) }
-        let estimated = visibleConversation.reduce(40.0) { $0 + Double(max(1, ($1.text.count + 39) / 40)) * 19 + 28 }
-        return min(260, max(180, estimated))
+        let transcript = visibleConversation.filter { $0.issueSource == nil }
+        let estimated = transcript.reduce(60.0) { $0 + Double(max(1, ($1.text.count + 39) / 40)) * 20 + 34 }
+        let hasActivity = conversationActivity != nil || transcript.count != visibleConversation.count || !conversationProgress.isEmpty
+        return min(330, max(168, estimated + (hasActivity ? 30 : 0)))
     }
     func openTaskHistory() {
         selectChat(true)
@@ -131,6 +134,7 @@ extension AppModel {
     }
     @discardableResult
     func restoreHistoryTask(_ id: UUID, showCard: Bool = true) -> Bool {
+        guard work.view(id)?.resourceOnly != true else { return false }
         if let view = work.view(id), let artifact = work.artifact(view.selected), artifact.native == nil {
             work.showView(id)
             do { try projectWorkView(id) } catch { return false }
@@ -171,16 +175,83 @@ extension AppModel {
         }
         return true
     }
-    func deleteTaskHistory(_ id: UUID) {
-        shelfArchive.remove(id)
-        historyArchive.remove(id)
-        closeTask(id)
-        persistSideTasks()
-        conversationDrafts[id] = nil
-        archivedTaskHistory.removeAll { $0.id == id }
-        eraseConversationData(id)
+    func deleteHistoryTasks(_ ids: Set<UUID>) async {
+        guard !ids.isEmpty else { return }
+        queuedTaskRequests.removeAll { ids.contains($0.taskID) }
+        pendingRoutingRequests.removeAll { ids.contains($0.taskID) }
+        while let run = commandRuns.first(where: { run in
+            run.job != nil && (ids.contains(where: run.owns)
+                || (run.context?.owner == nil && run.conversationReference.map(ids.contains) == true))
+        }), let job = run.job {
+            RequestRun.$current.withValue(run) { cancel() }
+            await job.value
+        }
+        finishHistoryDeletion(ids)
+    }
+
+    func finishHistoryDeletion(_ requested: Set<UUID>) {
+        let goals = work.snapshot.goals.values
+        let ownGoals = goals.filter { $0.taskID.map(requested.contains) == true }
+        let otherResults = Set(goals.filter { $0.taskID.map(requested.contains) == false }.flatMap(\.results))
+        let candidates = Set(requested.compactMap(work.view).flatMap(\.artifacts)).union(ownGoals.flatMap(\.results))
+        let remaining = work.snapshot.views.values.filter { !requested.contains($0.id) && $0.resourceOnly != true }
+        let orphaned = candidates.subtracting(remaining.flatMap(\.artifacts)).subtracting(otherResults)
+        let resources = orphaned.compactMap { work.artifact($0)?.native?.id }.filter { owner in
+            requested.contains(owner) || work.view(owner) == nil || work.view(owner)?.resourceOnly == true
+        }
+        let ids = requested.union(resources)
+        // Replay before shelf migration if the app exits between store writes.
+        preferences.set(ids.map(\.uuidString), forKey: "pendingTaskDeletion.v1")
+        let pagesToForget = (sideTasks + archivedTaskHistory).filter { $0.kind == .web && ids.contains($0.id) }
+        if !pagesToForget.isEmpty {
+            // Respect another card for the same URL, including a renamed/shared browser view.
+            let sharedURLs = Set(remaining.flatMap(\.artifacts).compactMap { work.artifact($0)?.source })
+                .union(sideTasks.filter { !ids.contains($0.id) }.compactMap(\.sourceURL))
+            var owners: [String: UUID] = [:]
+            for page in pagesToForget {
+                if let url = page.sourceURL, !sharedURLs.contains(url) { owners[url] = page.id }
+            }
+            importLegacySessions()
+            sessions.identifyLegacyOwners(owners)
+            recentSessions = sessions.entries
+        }
+        work.deleteHistory(ids, removing: orphaned)
+        for id in orphaned {
+            taskRuntime.detach(id)
+            workJobTokens[id] = nil
+            workJobs.removeValue(forKey: id)?.cancel()
+            journalQueue.removeValue(forKey: id)?.job.cancel()
+        }
+        let removed = ids.filter { work.view($0)?.resourceOnly != true }
+        let pages = sideTasks.filter { $0.kind == .web && removed.contains($0.id) }.map(\.id)
+        let closingPages = pages.filter { $0 == browser.id || parkedBrowsers[$0] != nil }
+        for id in ids {
+            if removed.contains(id) { stopTaskActions(id) }
+            shelfArchive.remove(id)
+            historyArchive.remove(id)
+            if removed.contains(id) { clearPendingTimerAlarm(for: id) }
+        }
+        sideTasks.removeAll { removed.contains($0.id) }
+        for id in ids.subtracting(removed) { try? projectWorkView(id) }
+        archivedTaskHistory.removeAll { ids.contains($0.id) }
+        taskOrder.removeAll(where: ids.contains)
+        taskAliases = taskAliases.filter { !ids.contains($0.key) && !ids.contains($0.value) }
+        for id in closingPages { closeWebTask(id) }
+        if let id = handoffSource?.taskID, ids.contains(id) { handoffSource = nil }
+        if let owner = feedback?.taskID, ids.contains(owner) { dismissFeedback() }
+        removeReminders { ids.contains($0.owner) }
+        if let owner = agent.calendarClarificationTaskID, ids.contains(owner) {
+            agent.calendarClarification = nil
+            agent.calendarClarificationTaskID = nil
+            agent.clarificationPrefix = nil
+        }
+        for id in ids { eraseConversationData(id) }
         persistTaskHistory()
-        if conversationTaskID == id {
+        persistSideTasks()
+        refreshTaskClock()
+        reconcileTasks()
+        preferences.removeObject(forKey: "pendingTaskDeletion.v1")
+        if let id = conversationTaskID, ids.contains(id) {
             conversationTaskID = nil
             editingInterfaceID = nil
             command = newTaskDraft
@@ -379,6 +450,7 @@ extension AppModel {
                 let router = AgentController(model: self)
                 #if DEBUG
                     router.interpretationOverride = agent.interpretationOverride
+                    router.placementCompletionOverride = agent.placementCompletionOverride
                     router.completionOverride = agent.completionOverride
                 #endif
                 let fast = await prepareFastRequest(text, explicit: nil)
@@ -386,6 +458,7 @@ extension AppModel {
                 var intent = try await router.understand(text, clarification: nil, key: nil, globalRouting: true)
                 var transfer = PreparedRequest(text: text, intent: intent, triage: fast.triage, model: self)
                 try Task.checkCancellation()
+                guard messages.contains(where: { $0.id == messageID }) else { return }
                 if let original = intent.targetTaskID.flatMap(UUID.init(uuidString:)) {
                     let current = resolvedTaskID(original)
                     intent.targetTaskID = current.uuidString
@@ -404,7 +477,11 @@ extension AppModel {
                 } else {
                     startCommand(text, messageID: messageID, prepared: transfer)
                 }
-            } catch { deliverReply(friendlyFailure(error), kind: .failure, taskID: draftID) }
+            } catch {
+                if messages.contains(where: { $0.id == messageID }) {
+                    deliverReply(friendlyFailure(error), kind: .failure, taskID: draftID)
+                }
+            }
         }
     }
     func recordProgress(_ text: String) {

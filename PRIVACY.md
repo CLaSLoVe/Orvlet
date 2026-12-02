@@ -40,9 +40,23 @@ Choose **Review memory** under Local data in Settings to inspect or forget indiv
 
 Settings has separate actions to clear conversations and recent pages. Conversation text not saved by older versions cannot be recovered. You can disable local connections, session restoration, or ad filtering in Settings. Closing a task releases its live page but does not erase all history or website data. There is currently no single control to erase all stored data.
 
-**Jev 请求分流（可选）**：启用 Jev 后，短请求可用于判断任务路由、思考预算、已有任务控制和已保存卡片复用。发送当前请求、匿名候选类别／播放状态，以及通过筛选的卡片用途、输入／输出标签和有限参数选项；不发送保存的结果或执行代码；不发送候选任务标题、网址、持久 ID 或聊天历史。明显包含凭据、个人标识或敏感内容的请求，以及长文本，会跳过 Jev。此本地筛选不是通用敏感信息检测器。关闭、超时或置信度不足时使用主模型原有流程；排序仍按原有匿名汇总规则处理。
+**可选的 Decision 分流**。Orvlet 可把经过本地筛选的短请求发给设置中选用的 GPT Decisions 或 Jev。选择卡片时，服务可收到临时代号、类别、播放状态，以及通过筛选的标题、用途或指标标签。批量修改时，它也可以根据图表类型和字段描述判断哪些卡片已经满足要求。具体读数、图表数据、界面代码和聊天历史留在这次判断之外。长文本和明显含有凭据或敏感信息的请求会跳过分流。服务不可用或判断不确定时，由主模型处理。后台排序仍使用匿名汇总数据。
 
-**Optional Jev request triage:** When enabled, short requests may be sent for routing, reasoning-budget advice, existing-task controls, and saved-card reuse. Payloads contain the current request, anonymous candidate categories/playback flags, and screened saved-method purposes, input/output labels and bounded parameter options. They exclude stored results, execution code, task titles, URLs, persistent IDs and conversation history. Obvious credentials, identifiers, sensitive requests and long text bypass this optional service; the local screening is not a general sensitive-data detector. Disabled, timed-out or uncertain triage uses the existing main-model flow. Background ordering retains its separate anonymous aggregate payload.
+**Optional Decision routing**. Orvlet can send locally screened short requests to the GPT Decisions or Jev service selected in Settings. To select cards, the service can receive temporary references, card types, playback state and screened titles, purposes or metric labels. For a group edit, it can also use chart types and field descriptions to identify cards that already meet the request. These checks exclude reading values, chart data, interface code and chat history. Long requests and those containing recognizable credentials or sensitive information bypass this service. The main model handles unavailable or uncertain decisions. Background ordering continues to use anonymous aggregate data.
+
+## Windows
+
+Windows 在 `%APPDATA%\Orvlet` 保存任务对话、提取的要求和网站访问经验。继续任务时，主模型可能收到相关记忆和本次操作所需的网页信息。设置中的 **Review memory** 可查看、忘记或清除记忆。启用 GPT Decisions 后，符合本地筛选条件的短请求，以及候选任务的类别、临时代号和通过筛选的标题，会发送至 OpenAI 官方接口。可使用单独的官方密钥，也可复用官方端点的主模型密钥。Windows 无需 Jev。
+
+Windows 使用系统数据保护加密已保存的密钥和 Microsoft 日历刷新令牌。本机 Orvlet 日历保存在电脑上。经典 Outlook 可通过已配置的服务同步日程。连接 Microsoft 账户后，新版 Outlook 的日历请求和日程信息经委托的日历读写权限发送至 Microsoft Graph。移除任务卡会保留原日程，断开账户会清除本地连接。
+
+Windows keeps task conversations, extracted requirements and site experience under `%APPDATA%\Orvlet`. Continuing a task can send relevant memory and the page information needed for the current action to the configured main model. **Review memory** lets you inspect, forget or clear these records. GPT Decisions can send screened short requests, candidate task categories, temporary references and screened titles to the official OpenAI endpoint using a separate official key or the official main-model key. Windows runs without Jev.
+
+On Windows, API keys and the Microsoft calendar refresh token use Windows data protection. The on-device Orvlet calendar stores appointments locally. Classic Outlook saves appointments in the selected Outlook profile and can sync them through its configured provider. Connecting a Microsoft account for new Outlook sends calendar requests and event details to Microsoft Graph with delegated calendar read/write permission. Removing a task card preserves its original calendar event. Disconnecting clears the local Microsoft connection. [Windows calendar setup](Windows/calendar-setup.md)
+
+Windows 将导入的扩展复制到本机 Orvlet 资料目录，并在安装前显示网站和 API 权限。安装首个扩展后，来源网页改用独立的 Orvlet Chromium 配置，停用或移除扩展后继续使用该配置。已启用的扩展可以按授予的权限访问网页并连接其服务。归档保留任务和对话，以便找回。
+
+Windows copies imported extensions into the local Orvlet profile and displays their website and API permissions before installation. Installing the first extension switches source pages to a separate Orvlet Chromium profile. Source pages continue using this profile after extensions are disabled or removed. Enabled extensions can access webpages and contact their services according to their granted permissions. Archiving keeps the task and conversation available for restoration.
 
 ## Public data APIs
 

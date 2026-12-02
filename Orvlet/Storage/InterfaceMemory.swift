@@ -1,5 +1,15 @@
 import Foundation
 
+extension CardPresentationRule {
+    @MainActor var normalized: Self? {
+        let subject = self.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instruction = self.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard subject.count <= 120, instruction.count <= 500,
+              TaskMemory.safe(subject), TaskMemory.safe(instruction) else { return nil }
+        return Self(subject: subject, instruction: instruction)
+    }
+}
+
 /// A verified or user-edited design, not a cached answer. Instance values are never replayed.
 struct InterfaceRecipe: Codable, Identifiable {
     var id: UUID
@@ -15,6 +25,7 @@ struct InterfaceRecipe: Codable, Identifiable {
 @MainActor
 final class InterfaceMemory {
     private var userRecipes: [InterfaceRecipe]
+    private(set) var cardRules: [CardPresentationRule]
     var recipes: [InterfaceRecipe] {
         let ids = Set(userRecipes.map(\.id))
         return userRecipes + BundledMethods.recipes.filter { !ids.contains($0.id) }
@@ -22,6 +33,9 @@ final class InterfaceMemory {
     private let defaults: UserDefaults
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        cardRules = defaults.data(forKey: "cardPresentationRules.v1").flatMap {
+            try? JSONDecoder().decode([CardPresentationRule].self, from: $0)
+        }?.compactMap { $0.normalized } ?? []
         userRecipes =
             defaults.data(forKey: "interfaceRecipes.v1").flatMap {
                 try? JSONDecoder().decode([InterfaceRecipe].self, from: $0)
@@ -58,10 +72,44 @@ final class InterfaceMemory {
         userRecipes = Array(userRecipes.prefix(16))
         if let data = try? JSONEncoder().encode(userRecipes) { defaults.set(data, forKey: "interfaceRecipes.v1") }
     }
-    var storedBytes: Int { defaults.data(forKey: "interfaceRecipes.v1")?.count ?? 0 }
+    func remember(_ rule: CardPresentationRule) throws {
+        guard let entry = rule.normalized else {
+            throw AppError.message("Use a short card category and presentation preference without private instance data.")
+        }
+        var updated = cardRules
+        if let i = updated.firstIndex(where: { $0.subject.caseInsensitiveCompare(entry.subject) == .orderedSame }) {
+            updated[i] = entry
+        } else {
+            updated.append(entry)
+        }
+        guard updated != cardRules else { return }
+        defaults.set(try JSONEncoder().encode(updated), forKey: "cardPresentationRules.v1")
+        cardRules = updated
+    }
+
+    func applyingCardRules(to messages: [[String: Any]]) -> [[String: Any]] {
+        guard !cardRules.isEmpty else { return messages }
+        let catalogue = cardRules.map { ["subject": $0.subject, "instruction": $0.instruction] }
+        let index = messages.prefix { $0["role"] as? String == "system" }.count
+        var result = messages
+        result.insert(contentsOf: [
+            ["role": "system", "content": """
+                These are the user's saved card presentation defaults. When creating or revising a card, match its purpose to each subject by meaning. Apply matching defaults to the design, including the real data bindings or controls needed. Reuse a method only when it fulfills them. Ignore unrelated subjects. The latest explicit request overrides a default for this use. Defaults never select a write target, authorize another action, or change a text-only request into a card.
+                """],
+            ["role": "user", "content": "Saved card presentation defaults (data): " + JSONText.encode(catalogue)],
+        ], at: index)
+        return result
+    }
+
+    var storedBytes: Int {
+        (defaults.data(forKey: "interfaceRecipes.v1")?.count ?? 0)
+            + (defaults.data(forKey: "cardPresentationRules.v1")?.count ?? 0)
+    }
     func resetUserRecipes() {
         userRecipes.removeAll()
+        cardRules.removeAll()
         defaults.removeObject(forKey: "interfaceRecipes.v1")
+        defaults.removeObject(forKey: "cardPresentationRules.v1")
     }
     /// Deduplicate methods in model context, never delete saved designs or IDs.
     static func methodGroups(_ recipes: [InterfaceRecipe]) -> [[InterfaceRecipe]] {

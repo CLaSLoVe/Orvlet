@@ -113,6 +113,9 @@ extension AgentController {
 
     /// A stored receipt never grants permission to a later or unrelated caller.
     private func authorizeTool(_ name: String) throws {
+        guard permitsFocusedEditTool(name) else {
+            throw AppError.message("Choose an edit for the selected existing card.")
+        }
         if nativeRequestActive && unavailableTools.contains(name) {
             throw AppError.message("This path is unavailable for the current request. Use the suggested fallback.")
         }

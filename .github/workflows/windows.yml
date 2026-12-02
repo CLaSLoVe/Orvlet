@@ -1,0 +1,36 @@
+name: Windows desktop
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'Windows/**'
+      - 'scripts/check.py'
+      - 'Orvlet/Assets.xcassets/AppIcon.appiconset/**'
+      - '.github/workflows/windows.yml'
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python Windows/build.py build
+      - run: python scripts/check.py --windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Orvlet-Windows-x64
+          path: dist/Orvlet-Windows-x64.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-desktop-check
+          path: .local/checks/windows-*
+          include-hidden-files: true

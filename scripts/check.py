@@ -16,7 +16,8 @@ import tempfile
 from pathlib import Path
 from urllib.request import urlopen
 
-from build_workspace import native_check_profile, use_workspace
+if os.name != 'nt':
+    from build_workspace import native_check_profile, use_workspace
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = {
@@ -85,7 +86,7 @@ def main() -> int:
     selected = list(dict.fromkeys(args.suites or (offline_suites if args.full and args.show_ui else BACKGROUND_SUITES)))
     if any(name not in SUITES for name in selected):
         parser.error('Only local suite names are accepted: ' + ', '.join(SUITES))
-    if not args.show_ui and any(name not in (*BACKGROUND_SUITES, 'system-browser', 'native-browser', 'native-video') for name in selected):
+    if not args.show_ui and any(name not in (*BACKGROUND_SUITES, 'task-history', 'system-browser', 'native-browser', 'native-video') for name in selected):
         parser.error('This suite may show windows. Use background suites by default; --show-ui is an explicit opt-in.')
     def interrupted(signum, frame):
         raise KeyboardInterrupt
@@ -206,6 +207,12 @@ def run_suites(args, parser, selected, app):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--windows']:
+        if os.name != 'nt':
+            use_workspace()
+        sys.exit(subprocess.call([sys.executable, str(ROOT / 'Windows/build.py'), 'check', *sys.argv[2:]]))
+    if os.name == 'nt':
+        sys.exit('Use python scripts/check.py --windows for the Windows desktop checks.')
     use_workspace()
     try:
         sys.exit(main())

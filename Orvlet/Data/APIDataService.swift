@@ -125,6 +125,13 @@ final class APIDataService {
         let requestURL = try spec.requestURL().absoluteString
         let sample = try await sample(url: requestURL, previous: previous, maxAge: min(60, spec.refreshSeconds ?? 60))
         observed?(sample)
+        return try await read(spec, from: sample)
+    }
+
+    /// Re-project a retained observation without pretending its evidence is newer.
+    func read(_ spec: APIDataSpec, from sample: Sample) async throws -> Reading {
+        let requestURL = try spec.requestURL().absoluteString
+        guard sample.url == requestURL else { throw AppError.message("This observation belongs to another source.") }
         let json = sample.response
         var state: [String: String] = [:]
         for (index, field) in spec.fields.enumerated() {
@@ -228,7 +235,7 @@ final class APIDataService {
         return Reading(state: state, response: json)
     }
 
-    private static func column(_ value: Any?, pointer: String, index: Int) throws -> String {
+    static func column(_ value: Any?, pointer: String, index: Int) throws -> String {
         let path = "$.source.fields[\(index)]"
         guard let array = value as? [Any], array.count <= 512 else {
             throw ToolArgumentError(path: path + ".pointer", issue: "select an array with at most 512 observations")

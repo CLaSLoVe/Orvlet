@@ -82,7 +82,7 @@ enum AgentToolRegistry {
             ["url": ["type": "string"]], required: ["url"]),
         ToolSchema.function(
             "read_value",
-            "Fast path for a single public reading about a named subject. Give JSON pointers to the reported value and to a source identity that must match expectedIdentity. The host verifies both, builds and saves a refreshable card. Prefer this for a directly reported value. For editable parameters or derived results load data and use build_data_tool. Use advanced_data for requirements outside that contract.",
+            "Create a refreshable card when one reported scalar fulfills the requested view and its applicable defaults. The host verifies the value and expectedIdentity at the supplied JSON pointers. For editable parameters or derived results load data and use build_data_tool. For a series, chart or table load advanced_data and bind its columns with query_api.",
             [
                 "url": ["type": "string"], "subject": ["type": "string", "description": "Recognizable, correctly spelled short name of the resolved subject. Keep intentional aliases; a copied typo is not a display name."],
                 "recordPagePointer": ["type": "string", "description": "Bind the human-facing HTTPS page URL from this same record when available, e.g. its permalink."],

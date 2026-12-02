@@ -10,6 +10,8 @@ enum ModelProvider: String, CaseIterable {
     }
     // Official tool-capable models; retain saved model IDs outside this list.
     static let gptModels = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna"]
+    // OpenAI's Ultrafast service tier is available only on these model IDs.
+    static let ultrafastModels: Set<String> = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra"]
 }
 
 struct ModelProfile: Codable, Identifiable {

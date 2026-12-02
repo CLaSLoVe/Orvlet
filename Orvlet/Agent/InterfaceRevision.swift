@@ -89,9 +89,12 @@ extension AppModel {
             ["role": "user", "content": instruction],
         ]
         let raw: String = try await StructuredResponse.generate(
-            name: "revise_interface", messages: messages, schema: schema,
+            name: "revise_interface", messages: interfaceMemory.applyingCardRules(to: messages), schema: schema,
             complete: { turns, tools, required in
-                try await ModelClient.complete(
+                #if DEBUG
+                if let complete = self.agent.completionOverride { return try await complete(turns) }
+                #endif
+                return try await ModelClient.complete(
                     endpoint: connection.endpoint, key: key, messages: turns, tools: tools, reasoning: false,
                     requiredTool: required)
             },

@@ -38,7 +38,7 @@ extension AppModel {
     /// One quiet receipt on the existing shell. Full text stays in conversation;
     /// arriving results never focus the composer or interrupt playback.
     func deliverReply(_ text: String, kind: RequestFeedback.Kind = .success, taskID: UUID? = nil) {
-        let owner = taskID ?? activeRequest?.owner?.id ?? activeRequest?.placeholderID ?? UUID()
+        let owner = taskID ?? activeRequest?.replyTaskID ?? activeRequest?.owner?.id ?? activeRequest?.placeholderID ?? UUID()
         let proof = RequestRun.current?.agent.lastToolVerification
         let verifiedResult = kind == .success && proof?.needsInput == false && proof?.reply == text
         let messageID = appendMessage(

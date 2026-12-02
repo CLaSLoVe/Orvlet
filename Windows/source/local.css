@@ -1,0 +1,8 @@
+body { display: flex; flex-direction: column; height: 100dvh; }
+#source-header { flex: none; }
+main { flex: 1; min-height: 0; overflow: auto; }
+.record { padding: 14px 16px 18px; overflow-wrap: anywhere; }
+.record h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; }
+.record p { margin: 0; font-size: 13px; line-height: 1.5; white-space: pre-wrap; user-select: text; }
+.player { display: grid; align-content: center; padding: 12px; }
+.player audio { width: 100%; display: block; }

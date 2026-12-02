@@ -30,33 +30,34 @@ extension AgentController {
         _ text: String, clarification: String?, key: String?, globalRouting: Bool = false, allowFast: Bool = true
     ) async throws -> RequestIntent {
         let explicit = globalRouting ? nil : model.activeRequest?.submittedTaskID
+        func shelf(atStart ids: Set<UUID>?) -> [SideTask] {
+            model.sideTasks.filter {
+                $0.kind != .result && $0.terminalLabel == nil && model.work.view($0.id)?.resourceOnly != true
+                    && (ids?.contains($0.id) ?? true)
+            }
+        }
         // With no previous activity a request explicitly asking for a card has no
         // ownership ambiguity. Let the main placement call design it in that turn.
         let asksForCard = text.range(of: #"卡片|小卡|胶囊|(?:一张|做张|做个|制作|生成|新建|创建|设计).{0,18}卡|\b(?:cards?|capsules?|widgets?)\b"#,
             options: [.regularExpression, .caseInsensitive]) != nil && !RequestedDelivery.explicitTextReply(text)
         let emptyShelf = model.sideTasks.allSatisfy { $0.id == model.requestCardID || $0.terminalLabel != nil }
             && model.archivedTaskHistory.isEmpty
+        var usePlacement = true
+        #if DEBUG
+            usePlacement = placementCompletionOverride != nil || (interpretationOverride == nil && completionOverride == nil)
+        #endif
         if !globalRouting, explicit == nil, let run = RequestRun.current, run.forceNewTask {
             loadedToolFamilies.formUnion(run.initialFamilies)
-            #if DEBUG
-                if interpretationOverride != nil || completionOverride != nil { return RequestIntent(kind: .general) }
-            #endif
-            if asksForCard, run.assignment == nil, run.initialFamilies.isEmpty, run.attachments.isEmpty,
-               let plan = try? await placeCards(text, cards: [], preferred: nil, key: key) { return plan }
+            if usePlacement, run.assignment == nil, run.initialFamilies.isEmpty, run.attachments.isEmpty {
+                return try await placeCards(text, cards: shelf(atStart: run.initialResources), preferred: nil, key: key, checkingScopeOnly: !asksForCard, forceFresh: true)
+            }
             return RequestIntent(kind: .general)
         }
         var prepared = preparedRequest
         preparedRequest = nil
         if prepared?.usable(text: text, explicit: explicit, model: model) != true { prepared = nil }
-        if let explicit {
-            applyDiscovery(prepared?.triage)
-            guard (model.sideTasks + model.archivedTaskHistory).contains(where: { $0.id == explicit }) else {
-                throw PipelineFailure.targetUnavailable
-            }
-            Diagnostics.record("ownership_resolved", ["source": "explicit", "taskID": explicit.uuidString])
-            return RequestIntent(kind: .general, targetTaskID: explicit.uuidString)
-        }
-        if prepared == nil, allowFast, !(emptyShelf && asksForCard && !globalRouting) {
+        let editCue = !emptyShelf && JevRequestTriage.eligible(text) && DecisionCardEdit.hasCurrentEditCue(text)
+        if explicit == nil, prepared == nil, allowFast, !editCue, !(emptyShelf && asksForCard && !globalRouting) {
             prepared = await model.prepareFastRequest(
                 text, explicit: nil, excluding: globalRouting ? nil : model.requestCardID)
         }
@@ -65,8 +66,37 @@ extension AgentController {
         // A simultaneous global request cannot retroactively become the owner of an earlier one.
         let initial = globalRouting ? nil : RequestRun.current?.initialCandidates
         func eligibleOwner(_ target: UUID?) -> Bool { target.map { initial?.contains($0) ?? true } ?? true }
-        let reference = globalRouting ? nil : RequestRun.current?.conversationReference
-        if prepared?.triage?.capability == .music, requestShape != .independent, requestShape != .dependent {
+        let reference = explicit ?? (globalRouting ? nil : RequestRun.current?.conversationReference)
+        if let resolved = prepared?.intent, resolved.cardEditScope != nil || resolved.placement != nil { return resolved }
+        var retained = shelf(atStart: initial)
+        if usePlacement, allowFast, editCue || (explicit != nil && RequestRun.current?.editsInterface == true)
+            || prepared?.triage?.cardScope == .currentEdit {
+            if let intent = try await decisionEditIntent(text, cards: retained, reference: reference,
+                    currentShelf: { shelf(atStart: initial) }) {
+                return intent
+            }
+            retained = shelf(atStart: initial)
+        }
+        let inferred = prepared?.triage?.target
+        let pending = inferred.flatMap { id in model.sideTasks.first { $0.id == id && $0.kind == .result } }
+        let archived = inferred.map { id in model.archivedTaskHistory.contains { $0.id == id } && !retained.contains { $0.id == id } } ?? false
+        let family = prepared?.triage?.capability ?? .general
+        let music = family == .music && requestShape != .independent && requestShape != .dependent
+        let needsSurfaceChoice = [.general, .data, .workspace, .answer].contains(family) && requestedDelivery != .answer
+        let shouldPlace = explicit == nil && !music && pending == nil && !archived
+            && (!retained.isEmpty || requestShape == .independent || requestShape == .dependent || needsSurfaceChoice)
+        if usePlacement, !shouldPlace, explicit != nil || prepared?.triage?.cardScope != .ordinary {
+            let scoped = try await placeCards(text, cards: retained, preferred: reference, key: key, checkingScopeOnly: true)
+            if scoped.cardEditScope != nil || scoped.targetTaskID != nil { return scoped }
+        }
+        if let explicit {
+            guard (model.sideTasks + model.archivedTaskHistory).contains(where: { $0.id == explicit }) else {
+                throw PipelineFailure.targetUnavailable
+            }
+            Diagnostics.record("ownership_resolved", ["source": "explicit", "taskID": explicit.uuidString])
+            return RequestIntent(kind: .general, targetTaskID: explicit.uuidString)
+        }
+        if music {
             if suggestedMusicSessionRole == .independent { return RequestIntent(kind: .general) }
             let inferred = model.sideTasks.first { $0.id == prepared?.triage?.target }
             let preferred = reference ?? (inferred?.musicSessionRole == .independent ? inferred?.id : nil)
@@ -79,22 +109,7 @@ extension AgentController {
             // than handing over the unrelated page or card the person last viewed.
             return RequestIntent(kind: .general)
         }
-        if let resolved = prepared?.intent, resolved.placement != nil { return resolved }
-        let retained = model.sideTasks.filter {
-            $0.kind != .result && $0.terminalLabel == nil && eligibleOwner($0.id)
-        }
-        let inferred = prepared?.triage?.target
-        let pending = inferred.flatMap { id in model.sideTasks.first { $0.id == id && $0.kind == .result } }
-        let archived = inferred.map { id in model.archivedTaskHistory.contains { $0.id == id } && !retained.contains { $0.id == id } } ?? false
-        // An empty shelf still needs a presentation decision for an unclassified
-        // lookup or calculation. A native action already has its own controls.
-        let family = prepared?.triage?.capability ?? .general
-        let needsSurfaceChoice = [.general, .data, .workspace, .answer].contains(family) && requestedDelivery != .answer
-        var shouldPlace = pending == nil && !archived && (!retained.isEmpty || requestShape == .independent || requestShape == .dependent || needsSurfaceChoice)
-        #if DEBUG
-            if interpretationOverride != nil || completionOverride != nil { shouldPlace = false }
-        #endif
-        if shouldPlace {
+        if usePlacement, shouldPlace {
             do {
                 var plan = try await placeCards(text, cards: retained, preferred: reference, key: key)
                 // An unambiguous additive opener can borrow a conversation, but cannot
@@ -107,6 +122,7 @@ extension AgentController {
                 return plan
             } catch {
                 try Task.checkCancellation()
+                if error is UnresolvedCardEditScope || prepared?.triage?.cardScope == .currentEdit { throw error }
                 Diagnostics.record("placement_fallback", ["category": Diagnostics.category(error)])
                 // An independently verified routing decision can still identify a session.
                 // Only recover an operation on a compatible session, never an inferred overwrite of a reading.
@@ -242,11 +258,13 @@ extension AgentController {
     }
 
     func decide(_ turns: [[String: Any]], key: String) async throws -> [String: Any] {
-        let system = ["role": "system", "content": AgentPrompts.execution(
-            families: loadedToolFamilies, languageInstruction: model.settings.interfaceLanguageInstruction)]
+        let header = model.interfaceMemory.applyingCardRules(to: [
+            ["role": "system", "content": AgentPrompts.execution(
+                families: loadedToolFamilies, languageInstruction: model.settings.interfaceLanguageInstruction)]
+        ])
         var focusedRepair = true
         #if DEBUG
-            if let completionOverride { return try await completionOverride([system] + turns) }
+            if let completionOverride { return try await completionOverride(header + turns) }
             focusedRepair = !CommandLine.arguments.contains("--full-context-repair")
         #endif
         if focusedRepair, let failedStep, let issue = recovery.lastDefinitionIssue, recovery.repeatedDefinitionField <= 2 {
@@ -268,7 +286,7 @@ extension AgentController {
             return try await ModelClient.complete(endpoint: requestEndpoint ?? model.settings.main, key: key,
                 messages: repair, tools: [FailedStep.schema], reasoning: false, requiredTool: "repair_step", maximumWait: 20)
         }
-        var context = [system] + AgentContext.compact(turns)
+        var context = header + AgentContext.compact(turns)
         if let access = Self.siteHistoryTurn(siteHints(), turns: context) { context.append(access) }
         if let run = RequestRun.current {
             let planViews = (requestIntent.placement?.context ?? []) + (requestIntent.placement?.members.compactMap(\.retainedID) ?? [])
@@ -382,6 +400,7 @@ extension AgentController {
             names.subtract(["present_results", "present_ui", "show_readings", "read_value", "query_api", "build_data_tool", "reuse_saved_ui", "separate_cards"])
             names.insert("inspect_api")
         }
+        if focusedEditID != nil { names = names.filter { permitsFocusedEditTool($0) } }
         return AgentToolRegistry.definitions.filter {
             guard let name = ($0["function"] as? [String: Any])?["name"] as? String else { return false }
             return names.contains(name) && !unavailableTools.contains(name)

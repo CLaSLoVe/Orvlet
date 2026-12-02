@@ -1,0 +1,12 @@
+{
+  "name": "orvlet-windows-build-tools",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
+    "esbuild": "0.25.12",
+    "playwright-core": "1.65.1",
+    "quickjs-emscripten-core": "0.32.0",
+    "resedit": "3.1.1"
+  }
+}

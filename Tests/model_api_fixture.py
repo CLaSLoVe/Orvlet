@@ -18,6 +18,11 @@ def task_memory_response(body):
                     changes.append(dict(operation='set', kind='constraint', topic=topic,
                                         source=row['source'], quote=evidence))
         name, arguments = 'update_task_memory', {'changes': changes}
+    elif functions == ['place']:
+        packet = next(json.loads(m['content']) for m in messages if m['role'] == 'user' and m['content'].startswith('{'))
+        assert packet['request'] == '导出时用什么币种？只回复币种。'
+        assert 'keep_route' in body['tools'][0]['function']['parameters']['properties']['layout']['enum']
+        name, arguments = 'place', {'layout': 'keep_route'}
     else:
         facts = [m['content'] for m in messages if m['content'].startswith('Prior task constraint')]
         assert any('只看港股' in f for f in facts) and any('金额改用美元' in f for f in facts), facts
@@ -57,7 +62,8 @@ def respond(path, body, headers):
             if question['type'] == 'predicate':
                 answers.append({'name': name, 'type': 'predicate', 'probability': .95})
             else:
-                selected = {'route': 'new', 'instance': 'automatic', 'family': 'general', 'group': 'single', 'delivery': 'unspecified'}[name]
+                selected = {'route': 'new', 'instance': 'automatic', 'family': 'general', 'group': 'single',
+                            'delivery': 'unspecified', 'cardScope': 'ordinary'}[name]
                 choices = [option['value'] for option in question['choices']]
                 assert selected in choices and all('description' in option for option in question['choices'])
                 answers.append({'name': name, 'type': 'choice', 'choice': selected, 'confidence': 1,

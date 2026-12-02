@@ -1,5 +1,17 @@
 import Foundation
 
+struct CardPresentationRule: Codable, Equatable {
+    let subject: String
+    let instruction: String
+}
+
+/// Targets authorized by the current message are independent of its conversation.
+struct CardEditScope: Codable, Equatable {
+    let targetIDs: [UUID]
+    let futureRule: CardPresentationRule?
+    var includesExisting = true
+}
+
 /// Host execution facts consumed by capability verifiers. Legacy interpretation
 /// decoding is kept in Debug only to reproduce historical experiment fixtures.
 struct RequestIntent: Codable {
@@ -25,6 +37,7 @@ struct RequestIntent: Codable {
     var timerSeconds: Double? = nil
     var timerEvidence: String? = nil
     var targetTaskID: String? = nil
+    var cardEditScope: CardEditScope? = nil
     var referenceTaskID: UUID? = nil
     var placement: CardPlacement? = nil
     var restoreTaskID: String? = nil
@@ -328,6 +341,7 @@ extension RequestIntent {
         timerSeconds = try c.decodeIfPresent(Double.self, forKey: .timerSeconds)
         timerEvidence = try c.decodeIfPresent(String.self, forKey: .timerEvidence)
         targetTaskID = try c.decodeIfPresent(String.self, forKey: .targetTaskID)
+        cardEditScope = try c.decodeIfPresent(CardEditScope.self, forKey: .cardEditScope)
         placement = try c.decodeIfPresent(CardPlacement.self, forKey: .placement)
         referenceTaskID = try c.decodeIfPresent(UUID.self, forKey: .referenceTaskID)
         restoreTaskID = try c.decodeIfPresent(String.self, forKey: .restoreTaskID)

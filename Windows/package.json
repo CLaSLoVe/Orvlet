@@ -1,0 +1,8 @@
+{
+  "name": "orvlet",
+  "productName": "Orvlet",
+  "version": "1.10.0-win.7",
+  "private": true,
+  "description": "Orvlet desktop companion for Windows",
+  "main": "main.cjs"
+}

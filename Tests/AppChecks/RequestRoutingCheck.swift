@@ -71,6 +71,80 @@
             let independent = try await router.understand("明天会下雨吗", clarification: nil, key: "", allowFast: false)
             try StateMachineCheck.require(independent.targetTaskID == nil && independent.referenceTaskID == nil,
                 "An unrelated request never inherits the last shelf item after a placement failure", &checks)
+            let batch = "Show the unit on every current converter."
+            func proposal(_ quote: String, matches: [String: Bool], future: String? = nil, single: Bool = false) -> [String: Any] {
+                var edit: [String: Any] = ["requestQuote": quote, "matches": matches, "singleCard": single]
+                if let future {
+                    edit["futureQuote"] = future
+                    edit["futureRule"] = ["subject": "converters", "instruction": "Show the unit."]
+                }
+                return ["content": JSONText.encode(["layout": "edit_scope", "editScope": edit])]
+            }
+            router.placementCompletionOverride = { _ in proposal(batch, matches: ["c0": true, "c1": true, "c2": false]) }
+            let fresh = RequestRun(model: model, forceNewTask: true)
+            let grouped = try await RequestRun.$current.withValue(fresh) {
+                try await router.understand(batch, clarification: nil, key: "", allowFast: false)
+            }
+            try StateMachineCheck.require(grouped.cardEditScope?.targetIDs == [tool.id, other.id] && grouped.targetTaskID == nil,
+                "A fresh conversation can authorize an edit to all matching existing cards without adopting a single owner", &checks)
+            router.placementCompletionOverride = { _ in ["content": JSONText.encode(["layout": "keep_route"])] }
+            let ordinary = try await RequestRun.$current.withValue(fresh) {
+                try await router.understand("Show the current rate", clarification: nil, key: "", allowFast: false)
+            }
+            try StateMachineCheck.require(ordinary.cardEditScope == nil && ordinary.targetTaskID == nil,
+                "An ordinary fresh request retains no existing destination", &checks)
+            let standing = "Use units on future converters."
+            router.placementCompletionOverride = { _ in proposal("", matches: ["c0": false, "c1": false, "c2": false], future: standing) }
+            let future = try await router.understand(standing, clarification: nil, key: "", allowFast: false)
+            try StateMachineCheck.require(future.cardEditScope?.includesExisting == false && future.cardEditScope?.targetIDs.isEmpty == true
+                && future.cardEditScope?.futureRule?.subject == "converters",
+                "A future-only preference authorizes no existing-card writes", &checks)
+            let one = "Show units only on the second converter."
+            router.placementCompletionOverride = { _ in proposal(one, matches: ["c0": false, "c1": true, "c2": false], single: true) }
+            let single = try await router.understand(one, clarification: nil, key: "", allowFast: false)
+            try StateMachineCheck.require(single.cardEditScope == nil && single.targetTaskID == other.id.uuidString
+                && single.placement?.layout == .existing,
+                "A verified one-off edit uses the named card's normal editing path", &checks)
+            try StateMachineCheck.require(DecisionCardEdit.hasCurrentEditCue("给现有的所有计数卡显示单位")
+                && DecisionCardEdit.hasCurrentEditCue("Show units on these cards")
+                && !DecisionCardEdit.hasCurrentEditCue("Show units on these cards and on future cards")
+                && !DecisionCardEdit.hasCurrentEditCue("播放下一首歌"),
+                "A current-edit hint can request a membership decision without sending ordinary playback or standing rules to it", &checks)
+            guard let available = DecisionCardEdit(cards: [tool, other, fixed], reference: other.id) else {
+                throw AppError.message("Missing candidate cards for the Decision edit fixture")
+            }
+            let scores = ["future": 0.01, "single": 0.01, "group": 0.99, "c0": 0.98, "c1": 0.99, "c2": 0.01]
+            let fastScope = available.intent(for: batch, scores: scores)
+            try StateMachineCheck.require(fastScope?.cardEditScope?.targetIDs == [tool.id, other.id]
+                && fastScope?.cardEditScope?.futureRule == nil && fastScope?.referenceTaskID == other.id,
+                "A confident Decision edit covers both matching current cards and retains its conversation", &checks)
+            let oneDecision = available.intent(for: one, scores: ["future": 0.01, "single": 0.99, "group": 0.01, "c0": 0.01, "c1": 0.99, "c2": 0.01])
+            try StateMachineCheck.require(oneDecision?.targetTaskID == other.id.uuidString && oneDecision?.placement?.layout == .existing,
+                "A current-only one-card Decision edit uses ordinary card editing", &checks)
+            for incomplete in [scores.filter { $0.key != "c2" }, scores.merging(["c2": 0.5]) { $1 },
+                               scores.merging(["future": 0.99]) { $1 }, scores.merging(["group": 0.1]) { $1 }, scores.merging(["single": 0.99]) { $1 }] {
+                try StateMachineCheck.require(available.intent(for: batch, scores: incomplete) == nil,
+                    "An incomplete, uncertain or conflicting Decision cannot select an edit destination", &checks)
+            }
+            var privateCard = fixed
+            privateCard.title = "Private account statement"
+            let publicState = JSONText.encode(available.state(for: batch))
+            try StateMachineCheck.require(!publicState.contains(tool.id.uuidString) && !publicState.contains("old-private-value")
+                && DecisionCardEdit(cards: [tool, privateCard], reference: nil) == nil
+                && DecisionCardEdit(cards: Array(repeating: tool, count: 13), reference: nil) == nil,
+                "Decision receives labels and local handles only and never decides a partially eligible shelf", &checks)
+            for invalid in [proposal(batch, matches: ["c0": true]), proposal("", matches: ["c0": true, "c1": false, "c2": false], future: standing)] {
+                var attempts = 0
+                router.placementCompletionOverride = { _ in
+                    attempts += 1
+                    if attempts == 1 { return invalid }
+                    return ["content": JSONText.encode(["layout": "existing", "context": ["c0"], "nextUse": "observe", "sharedContent": false, "operationQuote": batch])]
+                }
+                var rejected = false
+                do { _ = try await router.understand(batch + " " + standing, clarification: nil, key: "", allowFast: false) }
+                catch is UnresolvedCardEditScope { rejected = true }
+                try StateMachineCheck.require(rejected, "A partial or unauthorized edit scope cannot recover by rewriting just the first card", &checks)
+            }
             model.sideTasks[0].sourceURL = "https://example.org/replaced"
             try StateMachineCheck.require(!packet.usable(text: another, explicit: nil, model: model),
                 "A queued follow-up discards its route when its read-only source has changed", &checks)

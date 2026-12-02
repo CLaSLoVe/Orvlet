@@ -291,7 +291,7 @@ struct CalmTaskControl: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .background { TaskDragSourceMarker(id: task.id) }
+            .background { TaskDragSourceMarker(id: task.id) { model.reorderCapsule(task.id, dropPoint: $0) } }
             .opacity(model.draggingTaskID == task.id ? 0 : 1)
             .onHover { hovering = $0 }
             .animation(CalmMotion.response(reduced: model.motionReduced), value: hovering)
@@ -656,6 +656,29 @@ extension AppModel {
     }
     var ambientTasks: [SideTask] {
         Array(orderedTasks.filter { !$0.hidden }.prefix(min(6, max(1, settings.compactTaskLimit))))
+    }
+    /// Drop coordinates are local to the grabbed capsule. Use the rendered strip to skip hidden tasks and the toolbar.
+    func reorderCapsule(_ id: UUID, dropPoint: CGPoint) -> Bool {
+        let tasks = orderedTasks
+        let slots = tasks.indices.compactMap { index in
+            compactSourceFrames[tasks[index].id].map { (index: index, frame: $0) }
+        }
+        guard let source = slots.first(where: { tasks[$0.index].id == id }),
+              let first = slots.first, let last = slots.last else { return false }
+        let point = CGPoint(x: source.frame.minX + dropPoint.x, y: source.frame.minY + dropPoint.y)
+        guard first.frame.union(last.frame).contains(point) else { return false }
+        // In a gap, insert after the last capsule crossed in the direction of travel.
+        let target: (index: Int, frame: CGRect)?
+        if settings.compactLayout == .vertical {
+            target = point.y >= source.frame.midY
+                ? slots.last { $0.frame.minY <= point.y } : slots.first { $0.frame.maxY >= point.y }
+        } else {
+            target = point.x >= source.frame.midX
+                ? slots.last { $0.frame.minX <= point.x } : slots.first { $0.frame.maxX >= point.x }
+        }
+        guard let target, target.index != source.index else { return false }
+        moveTask(id, by: target.index - source.index)
+        return true
     }
     /// Insert before a stable task ID; nil appends. Nothing is recreated or stopped.
     func moveTask(_ id: UUID, before target: UUID?) {

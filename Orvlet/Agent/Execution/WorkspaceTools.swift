@@ -29,14 +29,23 @@ extension AgentController {
                 }
                 let ticket = model.beginTaskRevision(owner.id, .interface)
                 defer { model.taskRevisions.finish(ticket) }
-                let key = try await model.loadModelKey(for: requestConnection)
+                let key: String
+                #if DEBUG
+                if completionOverride != nil { key = "" } else { key = try await model.loadModelKey(for: requestConnection) }
+                #else
+                key = try await model.loadModelKey(for: requestConnection)
+                #endif
                 try await model.reviseTaskInterface(
                     owner.id, instruction: instruction, userEdit: true,
                     ticket: ticket, connection: requestConnection ?? model.settings.mainConnection, key: key)
                 guard revision == steeringRevision else { throw CancellationError() }
+                taskSurfaceReady = true
                 verifyEffect(model.userText("已更新界面。", "Updated the view."))
                 if requestShape != .dependent { ToolExecutionScope.current?.verification?.finalCheck = true }
             } else {
+                guard focusedEditID == nil else {
+                    throw ToolArgumentError(path: "$.operation", issue: "Use revise_view to edit this existing card.")
+                }
                 guard let raw = input["action"] as? String, let action = RequestIntent.TaskAction(rawValue: raw),
                     action != .perform
                 else {
@@ -180,6 +189,9 @@ extension AgentController {
             }
             if operation == "inspect" {
                 return AgentContext.task(model.modelTaskDescription(task), definition: input["detail"] as? String == "definition")
+            }
+            if focusedEditID != nil, operation != "invoke" {
+                throw ToolArgumentError(path: "$.operation", issue: "Inspect the card or invoke an operation that applies the requested change.")
             }
             if let surface = task.taskSurface, surface.apiData != nil,
                 operation == "refresh" || operation == "invoke" {

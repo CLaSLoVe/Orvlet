@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {createDocuments} from '../work-file.cjs';
+import {createTask,validateTask} from '../core.mjs';
+import {validFilename} from '../work-file-model.mjs';
+
+test('selected attachment snapshots stay local and the final card reopens the verified UTF-8 original',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'orvlet-work-file-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const text=path.join(dir,'personal.txt'), contents='Local-only line ②';
+  await fs.writeFile(text,contents);
+  const store=createDocuments(dir);
+  const [handle]=await store.attach({showOpenDialog:async()=>({filePaths:[text]})},{});
+  assert.ok(!handle.includes('personal'));
+  await fs.writeFile(text,'source changed after attach');
+  const files=store.inputs(handle);
+  assert.equal(files[handle],contents);
+  const signal=new AbortController().signal;
+  const spec={kind:'document',filename:'result.json',code:'return {content:JSON.stringify(Object.values(input.files))}'};
+  const workFile=await store.publish(spec,files,null,signal);
+  const saved=createTask({...spec,workFile},'Convert '+handle+' to JSON');
+  assert.ok(validateTask(saved));
+  assert.equal(saved.code,undefined);
+  assert.deepEqual(JSON.parse(await createDocuments(dir).read(saved.workFile)),[contents]);
+  const next=await store.publish({...spec,code:'return {content:input.previous.replace("line","entry")}'},{},workFile,signal);
+  assert.match(await store.read(next),/entry/);
+  store.complete(handle);
+  assert.throws(()=>store.inputs(handle),/again/);
+  await assert.rejects(store.publish({filename:'bad.json',content:'not JSON'},{},null,signal));
+  for (const bad of ['../x.txt','COM1.txt','.system.md','CON.txt','file.txt:bad.csv','a|b.md']) assert.equal(validFilename(bad),false);
+});

@@ -72,6 +72,8 @@ struct RequestTriage {
     var referenceTaskID: UUID?
     var shape: RequestShape?
     var delivery: RequestedDelivery?
+    enum CardScope: String { case ordinary, currentEdit, review }
+    var cardScope: CardScope?
     #if DEBUG
         var card: FastCardMatch?
         func directIntent() -> RequestIntent? { card?.intent(target: target) }
@@ -102,6 +104,9 @@ struct PreparedRequest {
         target = intent.map { $0.targetTaskID.flatMap(UUID.init(uuidString:)) } ?? triage?.target
         let reference = intent.map(\.referenceTaskID) ?? triage?.referenceTaskID
         var cards = Set([target, reference].compactMap { $0 })
+        if intent?.cardEditScope != nil {
+            cards.formUnion(model.sideTasks.filter { $0.kind != .result && $0.terminalLabel == nil }.map(\.id))
+        }
         if let placement = intent?.placement {
             cards.formUnion(placement.context)
             cards.formUnion(placement.members.compactMap(\.retainedID))
@@ -166,6 +171,11 @@ enum JevRequestTriage {
         "additional":
             "Keep earlier results and add another independently useful object or instance, including an elliptical follow-up.",
     ]
+    static let scopeOptions = [
+        "ordinary": "A new task, question or operation already supported by a session, without an edit to a card or a standing preference.",
+        "currentEdit": "An explicit request to change how one or more EXISTING cards display or work, for the current cards only. The change applies now.",
+        "review": "Any preference or instruction for future cards, including requests for both now and later. Also ambiguous scope, additions, removals or mixed actions."
+    ]
     #if DEBUG
         static let actionOptions: [String: String] = [
             "none":
@@ -197,7 +207,7 @@ enum JevRequestTriage {
     static func candidates(_ model: AppModel, explicit: UUID?, excluding: UUID? = nil) -> [SideTask] {
         let items = model.sideTasks.filter {
             ($0.isMediaTask || $0.taskSurface != nil || $0.kind == .timer || $0.kind == .calendar || $0.intent != nil)
-                && $0.id != excluding && $0.terminalLabel == nil && (explicit == nil || $0.id == explicit)
+                && model.work.view($0.id)?.resourceOnly != true && $0.id != excluding && $0.terminalLabel == nil && (explicit == nil || $0.id == explicit)
         }
         let recency = Dictionary(
             uniqueKeysWithValues: model.taskHistoryItems.enumerated().map { ($0.element.id, $0.offset) })
@@ -298,6 +308,7 @@ enum JevRequestTriage {
                 "instance": choice(
                     "Does the user want another object or instance alongside existing results? Infer omitted activity from context.",
                     instanceOptions),
+                "cardScope": choice("Classify the entire message. A request to revise current cards is currentEdit only when there is no continuing default. The entry card does not limit the requested scope.", scopeOptions),
 
             ], Set(routes.keys)
         )
@@ -309,7 +320,7 @@ enum JevRequestTriage {
     {
         struct Response: Decodable { let answers: [String: TriageChoice] }
         let answers = try JSONDecoder().decode(Response.self, from: data).answers
-        for (question, options) in [("route", routes), ("instance", Set(instanceOptions.keys)), ("family", Set(RequestCapability.criteria.keys)), ("group", Set(RequestShape.options.keys)), ("delivery", Set(RequestedDelivery.options.keys))] {
+        for (question, options) in [("route", routes), ("instance", Set(instanceOptions.keys)), ("family", Set(RequestCapability.criteria.keys)), ("group", Set(RequestShape.options.keys)), ("delivery", Set(RequestedDelivery.options.keys)), ("cardScope", Set(scopeOptions.keys))] {
             guard let answer = answers[question] else { continue }
             let threshold = question == "family" ? discoveryThreshold : acceptanceThreshold
             var score: [String: Any] = [
@@ -324,6 +335,12 @@ enum JevRequestTriage {
             Diagnostics.record("triage_score", score)
         }
         var result = RequestTriage()
+        if let scope = answers["cardScope"] {
+            // A tentative edit may ask for complete membership evidence. Skipping a scope check still requires confidence.
+            let threshold = scope.choice == "currentEdit" ? 0.0 : acceptanceThreshold
+            result.cardScope = scope.accepted(options: Set(scopeOptions.keys), threshold: threshold)
+                .flatMap(RequestTriage.CardScope.init(rawValue:))
+        }
         result.delivery = answers["delivery"]?.accepted(options: Set(RequestedDelivery.options.keys), threshold: acceptanceThreshold).flatMap(RequestedDelivery.init(rawValue:))
         result.shape = answers["group"]?.accepted(options: Set(RequestShape.options.keys), threshold: acceptanceThreshold).flatMap(RequestShape.init(rawValue:))
         if let family = answers["family"]?.accepted(options: Set(RequestCapability.criteria.keys), threshold: discoveryThreshold) {

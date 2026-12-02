@@ -31,7 +31,7 @@ enum LocalDataKind: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
-        case .interfaces: "User designs and reusable cards"
+        case .interfaces: "Saved designs and card preferences"
         case .web: "Temporary page resources"
         case .pages: "Visited pages, resume points and website experience"
         case .conversations: "Saved messages, drafts and task memory"
@@ -40,7 +40,7 @@ enum LocalDataKind: String, CaseIterable, Identifiable {
     var confirmation: String {
         switch self {
         case .interfaces:
-            "Remove saved user designs and reset reuse to the built-in defaults? The six built-in tools remain available. Open tasks stay as they are."
+            "Remove saved designs and card preferences? The six built-in tools remain available. Open tasks stay as they are."
         case .web:
             "Remove cached page resources? Sign-ins, saved tools and conversations stay. Pages may reload resources next time."
         case .pages: "Remove recent-page history, saved resume points and website experience?"

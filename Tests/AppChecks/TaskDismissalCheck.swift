@@ -104,6 +104,33 @@ enum TaskDismissalCheck {
         try drag(tea, outside: false)
         try await settle()
         try check(model.orderedTasks.map(\.id) == [meeting, tea, parcel], "Dragging a title inside Tasks reorders without closing")
+        for layout in [CompactLayout.vertical, .horizontal] {
+            model.setCompactLayout(layout)
+            host.rootView = AnyView(CalmStrip(model: model))
+            window.setContentSize(model.fullCompactSize)
+            try await settle()
+            let origin = window.frame.origin
+            let handles = compactTargets(host)
+            guard let source = handles.first(where: {
+                $0.identifier?.rawValue == tea.uuidString && (layout == .vertical ? $0.bounds.width < 30 : $0.bounds.width > 50)
+            }), let destination = handles.first(where: {
+                $0.identifier?.rawValue == meeting.uuidString && $0.bounds.width > 50
+            }) else { throw AppError.message("Missing rendered compact reorder controls") }
+            let from = source.convert(NSPoint(x: source.bounds.midX, y: source.bounds.midY), to: nil)
+            let to = destination.convert(NSPoint(x: destination.bounds.midX, y: destination.bounds.midY), to: nil)
+            let deadline = model.primaryTimerEntry?.deadline
+            window.sendEvent(event(.leftMouseDown, from))
+            window.sendEvent(event(.leftMouseDragged, to))
+            window.sendEvent(event(.leftMouseUp, to))
+            try await settle()
+            let expected = layout == .vertical ? [tea, meeting, parcel] : [meeting, tea, parcel]
+            try check(model.ambientTasks.map(\.id) == expected && model.taskOrder == expected
+                      && window.frame.origin == origin && model.primaryTimerEntry?.deadline == deadline,
+                      "Dropping a \(layout.rawValue) capsule on its neighbor saves its new position without moving the window or pausing the timer")
+        }
+        host.rootView = AnyView(CalmTaskShelf(model: model))
+        window.setContentSize(model.shellContentSize!)
+        try await settle()
         try drag(tea, outside: true, cancel: true)
         try await settle()
         try check(model.orderedTasks.count == 3 && model.draggingTaskID == nil, "Escape cancels an outside drag")

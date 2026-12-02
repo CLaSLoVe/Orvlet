@@ -5,6 +5,7 @@ struct WorkGoal: Codable, Identifiable {
     enum Status: String, Codable { case running, completed, partial, waiting, stopped }
     let id: UUID
     var request: String
+    var taskID: UUID?
     var status: Status = .running
     var results: [UUID] = []
 }
@@ -65,6 +66,8 @@ struct WorkView: Codable, Identifiable {
     // Absent in older archives. A closed view is not a hidden shelf entry.
     // Retain its identity so resource updates cannot recreate it implicitly.
     var closed: Bool?
+    // Other cards can still need a native executor after its own history entry is deleted.
+    var resourceOnly: Bool?
     var height: Double?
     var draftInputs: [String:String]?
     var inputIssue: String?
@@ -114,7 +117,8 @@ final class WorkRepository {
     func record(runID: UUID, operation: String) {
         snapshot.attempts[runID]?.operations.append(operation)
     }
-    func finish(goalID: UUID, runID: UUID, status: WorkGoal.Status) {
+    func finish(goalID: UUID, runID: UUID, status: WorkGoal.Status, taskID: UUID?) {
+        snapshot.goals[goalID]?.taskID = taskID
         snapshot.attempts[runID]?.finished = Date()
         snapshot.goals[goalID]?.status = status
         save()
@@ -153,6 +157,17 @@ final class WorkRepository {
         snapshot.views.values.contains { $0.closed != true && $0.artifacts.contains(artifact) }
     }
     func design(_ id: UUID) -> WorkDesign? { snapshot.designs[id] }
+    /// The definition and the view that displays it become visible together.
+    func reviseSource(_ artifact: WorkArtifact, design: WorkDesign, view: WorkView, expecting revision: Int) throws {
+        guard snapshot.artifacts[artifact.id]?.revision == revision,
+            let current = snapshot.views[view.id], current.selected == artifact.id, current.closed != true else {
+            throw AppError.message("This card changed before the edit could be saved.")
+        }
+        snapshot.artifacts[artifact.id] = artifact
+        snapshot.designs[artifact.id] = design
+        snapshot.views[view.id] = view
+        save()
+    }
     func putView(_ view: WorkView) throws {
         guard !view.artifacts.isEmpty, view.artifacts.allSatisfy({ snapshot.artifacts[$0] != nil }),
             view.artifacts.contains(view.selected), Set(view.artifacts).count == view.artifacts.count else {
@@ -163,6 +178,7 @@ final class WorkRepository {
     }
     func hideView(_ id: UUID) { snapshot.views[id]?.hidden = true; save() }
     func showView(_ id: UUID) {
+        guard snapshot.views[id]?.resourceOnly != true else { return }
         snapshot.views[id]?.hidden = false
         snapshot.views[id]?.closed = nil
         save()
@@ -173,6 +189,35 @@ final class WorkRepository {
         save()
     }
     func removeView(_ id: UUID) { snapshot.views[id] = nil; save() }
+
+    func deleteHistory(_ ids: Set<UUID>, removing artifacts: Set<UUID>) {
+        for id in ids {
+            if let view = snapshot.views[id], !artifacts.contains(view.selected),
+                snapshot.artifacts[view.selected]?.native?.id == id {
+                snapshot.views[id]?.resourceOnly = true
+                snapshot.views[id]?.closed = true
+                snapshot.views[id]?.hidden = true
+            } else {
+                snapshot.views[id] = nil
+            }
+        }
+        for id in artifacts {
+            snapshot.artifacts[id] = nil
+            snapshot.designs[id] = nil
+        }
+        let deletedGoals = snapshot.goals.values.filter { goal in
+            goal.taskID.map(ids.contains) == true ||
+                (!goal.results.isEmpty && goal.results.allSatisfy(artifacts.contains) && goal.taskID == nil)
+        }.map(\.id)
+        for id in deletedGoals { snapshot.goals[id] = nil }
+        let retired = Set(deletedGoals)
+        snapshot.attempts = snapshot.attempts.filter { !retired.contains($0.value.goalID) }
+        for id in snapshot.goals.keys { snapshot.goals[id]?.results.removeAll(where: artifacts.contains) }
+        for (id, artifact) in snapshot.artifacts where artifact.goalID.map(retired.contains) == true {
+            snapshot.artifacts[id]?.goalID = nil
+        }
+        save()
+    }
     /// A late operation cannot overwrite a newer definition or user operation.
     @discardableResult
     func update(_ id: UUID, expecting revision: Int, persist: Bool = true, advanceRevision: Bool = true, _ mutate: (inout WorkArtifact) -> Void) -> Bool {

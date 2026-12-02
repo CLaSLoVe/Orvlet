@@ -35,7 +35,7 @@
             let agent = AgentController(model: model)
             let text = "播放踏雪"
             agent.preparedRequest = PreparedRequest(text: text,
-                triage: RequestTriage(capability: .music, routeKnown: true), model: model)
+                triage: RequestTriage(capability: .music, routeKnown: true, cardScope: .ordinary), model: model)
             let route = try await agent.understand(text, clarification: nil, key: nil, allowFast: false)
             try StateMachineCheck.require(route.targetTaskID == player.id.uuidString && route.placement?.layout == .operate,
                 "A new song routes to the hidden paused player even when fast routing suggested a fresh card", &checks)
@@ -47,7 +47,7 @@
             model.sideTasks[2].playing = true
             let style = "放点phonk"
             agent.preparedRequest = PreparedRequest(text: style,
-                triage: RequestTriage(capability: .music, target: olderMix.id, routeKnown: true), model: model)
+                triage: RequestTriage(capability: .music, target: olderMix.id, routeKnown: true, cardScope: .ordinary), model: model)
             let styleRoute = try await agent.understand(style, clarification: nil, key: nil, allowFast: false)
             try StateMachineCheck.require(styleRoute.targetTaskID == player.id.uuidString,
                 "A style matching an older mix changes the current player's music", &checks)

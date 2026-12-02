@@ -325,6 +325,12 @@ enum ParallelCardsCheck {
             return try await quotes(companies)
         }
         switch scenario {
+        case "scoped-edit":
+            for check in try await ScopedCardEditCheck.run(model, live: true) { print("PASS " + check) }
+        case "decision-edit":
+            for check in try await ScopedCardEditCheck.run(model, live: true, measureDecisions: true) { print("PASS " + check) }
+        case "future-edit":
+            try await ScopedCardFutureCheck.run(model)
         case "local-document", "record-source":
             let destination: URL
             let card: SideTask

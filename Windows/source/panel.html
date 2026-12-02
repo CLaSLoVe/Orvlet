@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; form-action 'none'; base-uri 'none'">
+<link rel="stylesheet" href="panel.css">
+<title>Orvlet</title>
+</head>
+<body>
+<header id="source-header" aria-label="Task source"></header>
+<form id="source-navigation" aria-label="Source navigation" autocomplete="off">
+  <button type="button" id="back" aria-label="Back" title="Back (Alt+Left)" disabled><svg viewBox="0 0 16 16"><path d="m10 3-5 5 5 5"/></svg></button>
+  <button type="button" id="forward" aria-label="Forward" title="Forward (Alt+Right)" disabled><svg viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></svg></button>
+  <button type="button" id="reload" aria-label="Reload" title="Reload"><svg viewBox="0 0 16 16"><path d="M13.3 7A5.4 5.4 0 1 0 12 12M13.4 2.9v4.3H9.1"/></svg></button>
+  <input id="address" aria-label="Web address" placeholder="Enter web address" spellcheck="false" autocomplete="off">
+  <button type="button" id="external" aria-label="Open in default browser" title="Open in default browser" disabled><svg viewBox="0 0 16 16"><path d="M9.4 2.5h4.1v4.1m-.3-3.8L7.7 8.3M7 4.3H3.4a.9.9 0 0 0-.9.9v7.3a.9.9 0 0 0 .9.9h7.4a.9.9 0 0 0 .9-.9V9"/></svg></button>
+</form>
+</body>
+</html>

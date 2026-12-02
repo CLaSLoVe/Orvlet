@@ -1,8 +1,164 @@
 #if DEBUG
-    import AppKit
+    import SwiftUI
+    import Vision
 
     @MainActor
     enum TaskHistoryCheck {
+        static func background() async {
+            var checks: [String] = []
+            let report = URL(fileURLWithPath: "/tmp/orvlet-task-history-checks.json")
+            do {
+                try await checkHistoryPanel(&checks)
+                try JSONSerialization.data(withJSONObject: ["ok": true, "checks": checks]).write(to: report)
+                exit(0)
+            } catch {
+                try? JSONSerialization.data(withJSONObject: ["ok": false, "checks": checks, "error": error.localizedDescription]).write(to: report)
+                exit(1)
+            }
+        }
+
+        private static func checkHistoryPanel(_ checks: inout [String]) async throws {
+            let suite = "orvlet-history-panel-" + UUID().uuidString
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let model = AppModel(defaults: defaults)
+            model.settings.autoAdapt = false
+            model.settings.allowAgents = false
+            model.settings.reduceMotion = true
+            model.settings.appearance = .light
+            defer { model.taskClock?.invalidate(); model.taskRuntime.stopAll() }
+
+            let tea = try model.startTimer(seconds: 600, title: "Tea")
+            let item = SideTask(kind: .workspace, title: "壁上观")
+            model.sideTasks.append(item)
+            let request = UUID()
+            model.appendMessage("播放《壁上观》。", isUser: true, taskID: item.id, requestID: request)
+            model.appendMessage("正在播放《壁上观》。", isUser: false, taskID: item.id, requestID: request)
+            model.reportTaskIssue(item.id, source: .browser, detail: "The background browser disconnected. Reload to reconnect.")
+            model.reportTaskIssue(item.id, source: .interface, detail: "The data couldn’t be read because it isn’t in the correct format.")
+            model.requestProgress[request] = ["Finding playback…", "Starting music…"]
+            model.openTaskConversation(item.id)
+            let focus = BackgroundFocusCheck()
+            let panel = NSPanel(contentRect: NSRect(x: -18000, y: -18000, width: 440, height: model.commandWindowHeight),
+                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            let host = NSHostingView(rootView: CommandWindowView(model: model))
+            host.sizingOptions = []
+            panel.contentView = host
+            panel.orderBack(nil)
+            defer { panel.orderOut(nil) }
+            func settle() async throws {
+                panel.setContentSize(NSSize(width: 440, height: model.commandWindowHeight))
+                try await Task.sleep(for: .milliseconds(180))
+                host.layoutSubtreeIfNeeded()
+            }
+            // Locate controls in the rendered panel without activating it or requesting Accessibility access.
+            func textFrame(_ label: String) throws -> NSRect {
+                guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw AppError.message("Missing panel bitmap") }
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                guard let image = bitmap.cgImage else { throw AppError.message("Missing panel image") }
+                let ocr = VNRecognizeTextRequest()
+                ocr.recognitionLanguages = ["en-US"]
+                ocr.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: image).perform([ocr])
+                guard let result = ocr.results?.first(where: { observation in
+                    let line = observation.topCandidates(1).first?.string ?? ""
+                    return line == label || (label == "Task activity" && line.hasSuffix(label))
+                }) else { throw AppError.message("Panel does not show " + label) }
+                return VNImageRectForNormalizedRect(result.boundingBox, Int(host.bounds.width), Int(host.bounds.height))
+            }
+            func press(_ label: String, offset: CGFloat = 0) async throws {
+                let frame = try textFrame(label)
+                let point = NSPoint(x: frame.midX + offset, y: frame.midY)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                    panel.sendEvent(event)
+                }
+                try await settle()
+            }
+            try await settle()
+            try await SideScreenCheck.snapshot(panel, path: "/tmp/orvlet-history-thread-light.png")
+            model.settings.appearance = .dark
+            try await settle()
+            try await SideScreenCheck.snapshot(panel, path: "/tmp/orvlet-history-thread-dark.png")
+            try StateMachineCheck.require(model.taskHistoryItems.first { $0.id == item.id }?.preview == "正在播放《壁上观》。",
+                "History previews the reply when later system issues arrive", &checks)
+            try await press("Task activity")
+            try StateMachineCheck.require((try? textFrame("Finding playback…")) != nil || (try? textFrame("Finding playback...")) != nil,
+                "The activity disclosure opens from the rendered conversation", &checks)
+            try await press("Task activity")
+            try await press("esc", offset: -53)
+            try await press("Cancel")
+            try StateMachineCheck.require(model.visibleConversation.count == 4, "Cancelling keeps the task and its full conversation", &checks)
+            try await press("esc", offset: -53)
+            try await press("Delete")
+            try StateMachineCheck.require(model.conversationTaskID == nil && model.taskHistoryItems.map(\.id) == [tea],
+                "Confirming the thread trash removes only that card and thread and returns to History", &checks)
+
+            let artifact = model.work.view(tea)!.selected
+            let other = UUID()
+            _ = try model.presentWork([artifact], layout: .single, title: "Tea", destination: other)
+            await model.deleteHistoryTasks([tea])
+            try StateMachineCheck.require(model.listedTasks.map(\.id) == [other] && model.taskHistoryItems.map(\.id) == [other]
+                && !model.restoreHistoryTask(tea) && model.timerEntries.first?.deadline != nil,
+                "Deleting a timer's original view preserves the other view's live countdown", &checks)
+            model.closeTask(other)
+            model.openTaskHistory()
+            model.settings.appearance = .light
+            try await settle()
+            try await SideScreenCheck.snapshot(panel, path: "/tmp/orvlet-history-task-list.png")
+            try await press("esc", offset: -53)
+            let keep = SideTask(kind: .calendar, title: "Design review")
+            model.sideTasks.append(keep)
+            model.persistSideTasks()
+            try await press("Delete")
+            let restored = AppModel(defaults: defaults)
+            restored.loadSideTasks()
+            defer { restored.taskClock?.invalidate(); restored.taskRuntime.stopAll() }
+            try StateMachineCheck.require(restored.taskHistoryItems.map(\.id) == [keep.id] && restored.listedTasks.map(\.id) == [keep.id]
+                && restored.work.artifact(artifact) == nil && restored.work.view(other) == nil && restored.work.view(tea) == nil
+                && restored.messages.isEmpty && !restored.restoreHistoryTask(item.id),
+                "Bulk deletion includes a closed, message-free task, survives restart and keeps a task added after confirmation opened", &checks)
+            var page = SideTask(kind: .web, title: "Reading list")
+            page.sourceURL = "https://example.org/reading"
+            restored.sideTasks.append(page)
+            restored.persistSideTasks()
+            restored.sessions.put(SavedSession(url: page.sourceURL!, title: page.title))
+            let goal = UUID(), attempt = UUID()
+            restored.work.begin(goalID: goal, runID: attempt, request: "Summarize this reading")
+            let intermediate = restored.work.retain(title: "Notes", values: ["count": "2"], definition: WorkDefinition(),
+                design: WorkDesign(), goalID: goal)
+            restored.work.finish(goalID: goal, runID: attempt, status: .completed, taskID: page.id)
+            let run = RequestRun(model: restored)
+            restored.commandRuns.append(run)
+            RequestRun.$current.withValue(run) {
+                restored.beginAmbientRequest("Continue reading", taskID: page.id)
+                run.job = Task {
+                    try? await Task.sleep(for: .seconds(60))
+                    restored.commandRuns.removeAll { $0 === run }
+                    run.context = nil
+                    run.job = nil
+                }
+            }
+            await restored.deleteHistoryTasks([page.id])
+            let resumed = AppModel(defaults: defaults)
+            resumed.loadSideTasks()
+            defer { resumed.taskClock?.invalidate(); resumed.taskRuntime.stopAll() }
+            if let session = resumed.sessions.entries.first { resumed.restoreSessionOnLaunch(session) }
+            try StateMachineCheck.require(run.stopping && resumed.work.artifact(intermediate) == nil
+                && resumed.work.snapshot.goals[goal] == nil && resumed.work.snapshot.attempts[attempt] == nil
+                && resumed.taskHistoryItems.map(\.id) == [keep.id],
+                "Deletion waits for the task's request to stop, clears its retained work and prevents a legacy resume point from reopening it", &checks)
+            defaults.set([keep.id.uuidString], forKey: "pendingTaskDeletion.v1")
+            let interrupted = AppModel(defaults: defaults)
+            interrupted.loadSideTasks()
+            try StateMachineCheck.require(interrupted.listedTasks.isEmpty && interrupted.taskHistoryItems.isEmpty
+                && defaults.object(forKey: "pendingTaskDeletion.v1") == nil,
+                "An interrupted deletion finishes before saved cards migrate on launch", &checks)
+            try StateMachineCheck.require(!focus.tookFocus, "History interactions leave desktop focus alone", &checks)
+        }
+
         static func run(_ model: AppModel, delegate: AppDelegate) async {
             model.isLiveTest = true
             model.persistHistory = false
@@ -92,7 +248,7 @@
                     restored.visibleConversation.count == 3 && restored.restoreHistoryTask(clock.id, showCard: false),
                     "A new model instance restores a closed task and its own conversation")
                 restored.command = "Discard this task's draft"
-                restored.deleteTaskHistory(clock.id)
+                await restored.deleteHistoryTasks([clock.id])
                 try check(
                     restored.conversationDrafts[clock.id] == nil, "Deleting the open task also discards its draft")
                 let reread = AppModel(defaults: defaults)

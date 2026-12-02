@@ -126,6 +126,23 @@
                 fputs("This check uses external services. Add --allow-live-services to opt in.\n", stderr)
                 exit(2)
             }
+            if mode == .taskHistoryCheck, CommandLine.arguments.contains("--background-checks") {
+                Task { await TaskHistoryCheck.background() }
+                return true
+            }
+            if mode == .requestPipelineLive, CommandLine.arguments.contains("--background-checks"),
+                let i = CommandLine.arguments.firstIndex(of: "--verify-placement"),
+                let scenario = CommandLine.arguments.dropFirst(i + 1).first,
+                ["scoped-edit", "future-edit", "decision-edit"].contains(scenario) {
+                Task {
+                    let code: Int32
+                    do { try await ParallelCardsCheck.verifyPlacement(delegate.model, scenario: scenario); code = 0 }
+                    catch { print(error.localizedDescription); code = 1 }
+                    if let suite = pipelineSuite { delegate.model.preferences.removePersistentDomain(forName: suite) }
+                    exit(code)
+                }
+                return true
+            }
             if CommandLine.arguments.contains("--background-checks"), mode != .stateMachineCheck && mode != .memoryCheck && mode != .modelAPICheck && mode != .systemBrowserCheck && mode != .nativeBrowserCheck && mode != .generativeLatency {
                 fputs("This suite may show windows. It cannot run in background-check mode.\n", stderr)
                 exit(2)

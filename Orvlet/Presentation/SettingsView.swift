@@ -293,6 +293,17 @@ struct SettingsView: View {
                             ForEach(gptModels, id: \.self) { Text($0).tag($0) }
                         }.labelsHidden().controlSize(.large).frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    if ModelProvider.ultrafastModels.contains(draft.main.model) {
+                        Toggle("Ultrafast mode", isOn: Binding(
+                            get: { draft.main.options.requestsUltrafast },
+                            set: { enabled in
+                                do { try draft.main.options.setUltrafast(enabled) }
+                                catch { modelNotice = error.localizedDescription }
+                            }))
+                            .toggleStyle(.switch).controlSize(.small)
+                            .help("Faster model responses at a higher API rate.")
+                            .accessibilityIdentifier("gpt-ultrafast")
+                    }
                     connectionTest("main")
                     if providerProfiles.count > 1 {
                         DisclosureGroup("Saved connections") { profilePicker }

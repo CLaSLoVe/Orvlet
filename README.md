@@ -21,7 +21,15 @@ Small cards keep side tasks running in the background. Come back when you want t
 - **Shared bills** — Ask Orvlet to split a bill, then edit the numbers on the card.
 - **Pick up where you left off** — Orvlet remembers earlier decisions in a task and which parts of a website have asked you to sign in.
 
-## First-time setup
+## Windows
+
+Extract the Windows x64 portable build and open **Orvlet.exe**. Press **Alt+Space** to add a task. The tray menu shows the active shortcut. Timers, shared bills and local audio work without a model. [Windows features and build instructions](Windows/README.md)
+
+Windows can operate webpages inside Orvlet, continue a task using its saved conversation and requirements, and create and edit events in classic Outlook, a connected Microsoft calendar or the on-device Orvlet calendar. GPT Decisions can route requests using its own official OpenAI key or the main model’s official OpenAI key. An unavailable or uncertain decision falls back to the existing planner. Windows requires no Jev setup. [Calendar setup](Windows/calendar-setup.md)
+
+In a browser task, ask to go back or forward. Right-click a task to archive it, then restore it by name or from **Settings → Archived tasks**. Use **Settings → Browser extensions** to install the publisher’s unpacked AdGuard MV3 extension, open its options, enable or disable it, or remove it. [Windows instructions](Windows/README.md)
+
+## First-time setup on macOS
 
 Use an Apple silicon Mac running macOS 14 or later. Unzip the download and drag **Orvlet** to **Applications**.
 

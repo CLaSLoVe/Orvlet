@@ -1,0 +1,8 @@
+/* Matches ThemeTone.hex and CalmVisualStyle.tint in the native interface. */
+:root, [data-tone="iris"] { --tone: #a49bdf; }
+:root[data-theme="mint"], [data-tone="mint"] { --tone: #7cc4ac; }
+:root[data-theme="peach"], [data-tone="peach"] { --tone: #efa878; }
+:root[data-theme="sky"], [data-tone="sky"] { --tone: #75bdec; }
+:root[data-theme="rose"], [data-tone="rose"] { --tone: #e391ae; }
+:root[data-theme="stone"], [data-tone="stone"] { --tone: #b0b8c7; }
+:root { --tone-ink: light-dark(color-mix(in srgb, var(--tone) 62%, black), var(--tone)); }

@@ -14,6 +14,7 @@ struct TaskRequestContext {
     let receivedAt: Date
     let startPolicy: TaskStartPolicy
     var submittedTaskID: UUID?
+    var replyTaskID: UUID?
     var sourceCandidateID: UUID?
     var messageID: UUID?
     var stage: Stage = .understanding

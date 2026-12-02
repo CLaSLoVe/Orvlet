@@ -13,6 +13,7 @@ Automatic reasoning on Responses uses a supported low effort for connection chec
 Settings → Models offers **GPT** and **Custom**.
 
 - GPT shows one secure OpenAI API Key field and a model picker. The main model uses Responses; OpenAI Decisions automatically uses `gpt-6-luna` with the same credential reference. One connection test checks both services and identifies which service failed.
+- **Ultrafast mode** appears under the GPT picker for supported models. Turn it on and select **Save changes** to use the higher-priced tier for main model requests. Switching to an unsupported model skips the tier. [OpenAI Ultrafast mode](https://developers.openai.com/api/docs/guides/ultrafast-mode)
 - Custom shows the main model's base URL, model ID and key, followed by the Jev key. Protocol, authentication and custom Jev endpoint/model settings remain under Advanced.
 - Advanced model settings accept a context window in tokens. Orvlet defaults to a local budget of 128,000 and estimates the assembled request, including tool schemas and output headroom. For a smaller local model, enter its supported window. The provider applies its own tokenizer and limits.
 - Switching modes preserves saved connections, each provider's credentials and the last selected model. Unsubmitted key edits are retained per credential account. An empty key field keeps the saved key. Third-party GPT gateways remain Custom connections.

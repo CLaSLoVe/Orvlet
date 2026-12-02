@@ -22,12 +22,16 @@ extension AppModel {
 /// Identifies the complete capsule even when the drag begins on its smaller playback control.
 struct TaskDragSourceMarker: NSViewRepresentable {
     let id: UUID
+    let reorder: (CGPoint) -> Bool
     final class Marker: NSView {
+        var reorder: ((CGPoint) -> Bool)?
+        override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
     func makeNSView(context: Context) -> Marker { Marker() }
     func updateNSView(_ view: Marker, context: Context) {
         view.identifier = NSUserInterfaceItemIdentifier(id.uuidString)
+        view.reorder = reorder
     }
 }
 
@@ -248,6 +252,7 @@ struct WindowDragArea: NSViewRepresentable {
         private(set) var dragPreviewPanel: NSPanel?
         private(set) var outsideDropArmed = false
         private var previewState = TaskDragPreviewState()
+        private weak var compactSource: TaskDragSourceMarker.Marker?
         private let previewMotion = CalmMotionDriver()
         // Screen coordinates of the original and moving capsule centers.
         private var previewHome = NSPoint.zero
@@ -308,12 +313,14 @@ struct WindowDragArea: NSViewRepresentable {
             pressed(false)
             setDragCursor(.arrow)
             endWindowMove()
-            if didDrag, onOutsideDrop != nil, let window {
-                let closing =
-                    enabled
-                    && !window.frame.insetBy(dx: -28, dy: -28).contains(
-                        window.convertPoint(toScreen: event.locationInWindow))
-                finishPreview(closing: closing)
+            if didDrag, onOutsideDrop != nil {
+                let closing = enabled && isOutsideDrop(event)
+                if enabled, !closing, let source = compactSource,
+                   source.reorder?(source.convert(event.locationInWindow, from: nil)) == true {
+                    clearPreview()
+                } else {
+                    finishPreview(closing: closing)
+                }
                 return
             }
             if enabled && !didDrag && bounds.contains(convert(event.locationInWindow, from: nil)) {
@@ -374,6 +381,7 @@ struct WindowDragArea: NSViewRepresentable {
             var material: NSColor?
             previewHome = point
             if let source = marker(in: root) {
+                compactSource = source
                 let rect = source.convert(source.bounds, to: root)
                 let screenRect = window.convertToScreen(root.convert(rect, to: nil))
                 previewHome = NSPoint(x: screenRect.midX, y: screenRect.midY)
@@ -457,6 +465,7 @@ struct WindowDragArea: NSViewRepresentable {
         }
         private func clearPreview() {
             let wasDragging = dragPreviewPanel != nil
+            compactSource = nil
             previewMotion.cancel()
             dragPreviewPanel?.orderOut(nil)
             dragPreviewPanel = nil

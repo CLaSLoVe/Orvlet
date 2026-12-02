@@ -434,6 +434,14 @@ final class AppModel: ObservableObject {
         {
             history = saved
         }
+        importLegacySessions()
+        recentSessions = sessions.entries
+        if settings.allowAgents { bridge.start() }
+        if settings.restoreLastSession, let previous = recentSessions.first {
+            restoreSessionOnLaunch(previous)
+        }
+    }
+    func importLegacySessions() {
         if sessions.entries.isEmpty {
             var seen = Set<String>()
             let recent = history.filter { seen.insert($0.url).inserted }.prefix(24)
@@ -444,11 +452,6 @@ final class AppModel: ObservableObject {
                         url: entry.url, title: entry.title, plan: plan,
                         mediaType: entry.kind == "web" ? "" : entry.kind, updated: entry.date))
             }
-        }
-        recentSessions = sessions.entries
-        if settings.allowAgents { bridge.start() }
-        if settings.restoreLastSession, let previous = recentSessions.first {
-            restoreSessionOnLaunch(previous)
         }
     }
     func install(_ plan: SurfacePlan, automatic: Bool = false) {
