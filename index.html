@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#faf9ff">
   <title>orvlet: a calm agent</title>
-  <meta name="description" content="Watch Calm Agent and the Calm Workday films. orvlet: a calm agent">
+  <meta name="description" content="See how Orvlet helps build a PowerPoint deck with a focus timer, research, a formula converter and an image shelf.">
   <meta property="og:title" content="orvlet: a calm agent">
-  <meta property="og:description" content="orvlet: a calm agent Two short films about Orvlet.">
-  <meta property="og:image" content="https://claslove.github.io/Orvlet/media/poster.jpg">
+  <meta property="og:description" content="Build a presentation with Orvlet in two minutes.">
+  <meta property="og:image" content="https://claslove.github.io/Orvlet/media/orvlet-calm-deck-v10.jpg">
   <style>
     :root{color-scheme:light;--ink:#302e3f;--muted:#6c687a;--line:#e3dfea;--paper:#faf9ff}
     *{box-sizing:border-box}
@@ -20,14 +20,15 @@
     .brand{font-size:22px;font-weight:650;letter-spacing:-.8px;text-decoration:none}
     .github-link{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--muted);text-decoration:none}.github-link svg{flex:none}
     h1{font-size:clamp(28px,4vw,42px);font-weight:600;line-height:1.2;letter-spacing:-1.5px;margin:16px 0 28px}
-    .films{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+    .films{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+    .films[hidden]{display:none}
     button{font:inherit;font-size:13px;color:var(--muted);padding:8px 15px;background:transparent;border:1px solid transparent;border-radius:24px;cursor:pointer}
     button:hover{background:#f0edf6}button[aria-pressed=true]{color:var(--ink);background:#ece8f3;border-color:#e2dceb}
     figure{margin:0}video{display:block;width:100%;aspect-ratio:16/9;border-radius:12px;border:1px solid var(--line);background:white}
     figcaption{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px;color:var(--muted);font-size:12px}
     footer{display:flex;align-items:baseline;justify-content:space-between;gap:20px;margin:30px 0;font-size:12px;color:var(--muted)}
     details{max-width:690px}summary{cursor:pointer;width:fit-content}details p{margin:14px 0}ul{padding-left:20px}
-    @media(max-width:600px){.wrap{width:calc(100% - 32px)}header{padding:18px 0}h1{margin:14px 0 24px;letter-spacing:-1px}.films{gap:4px}button{font-size:12px;padding:7px 10px}video{border-radius:8px}footer{flex-wrap:wrap}}
+    @media(max-width:600px){.wrap{width:calc(100% - 32px)}header{padding:18px 0}h1{margin:14px 0 24px;letter-spacing:-1px}.films{gap:4px}button{font-size:12px;padding:8px 6px;flex:auto}video{border-radius:8px}footer{flex-wrap:wrap}}
   </style>
 </head>
 <body>
@@ -36,21 +37,22 @@
     <header><a class="brand" href="./">orvlet</a><a class="github-link" href="https://github.com/CLaSLoVe/Orvlet"><svg aria-hidden="true" focusable="false" fill="currentColor" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656"/></svg><span>GitHub</span></a></header>
     <main>
       <h1>orvlet: a calm agent</h1>
-      <div class="films" role="group" aria-label="Choose a film">
-        <button type="button" data-film="calm-agent" aria-pressed="true" aria-controls="film">Calm Agent</button>
+      <figure>
+        <video id="film" controls playsinline preload="metadata" poster="media/orvlet-calm-deck-v10.jpg" src="media/orvlet-calm-deck-v10.mp4" aria-label="Making a Deck film" aria-describedby="film-caption">Your browser does not support embedded video. <a href="media/orvlet-calm-deck-v10.mp4">Open the MP4.</a></video>
+        <figcaption id="film-caption"><span id="film-title" aria-live="polite">Making a Deck · 2:02</span></figcaption>
+      </figure>
+      <div class="films" hidden role="group" aria-label="Choose a film">
+        <button type="button" data-film="deck" aria-pressed="true" aria-controls="film">Making a Deck</button>
+        <button type="button" data-film="calm-agent" aria-pressed="false" aria-controls="film">Calm Agent</button>
         <button type="button" data-film="workday" aria-pressed="false" aria-controls="film">Calm Workday</button>
       </div>
-      <figure>
-        <video id="film" controls playsinline preload="metadata" poster="media/poster.jpg" src="media/orvlet-calm-agent.mp4" aria-label="Calm Agent film" aria-describedby="film-caption">Your browser does not support embedded video. <a href="media/orvlet-calm-agent.mp4">Open the MP4.</a></video>
-        <figcaption id="film-caption"><span id="film-title" aria-live="polite">Calm Agent · 1:18</span></figcaption>
-      </figure>
-      <noscript><p><a href="media/calm-workday.mp4">Watch Calm Workday</a></p></noscript>
+      <noscript><p><a href="media/orvlet-calm-agent.mp4">Watch Calm Agent</a> · <a href="media/calm-workday.mp4">Watch Calm Workday</a></p></noscript>
     </main>
     <footer>
         <details>
           <summary>Film notes &amp; credits</summary>
-          <p>Calm Agent uses real prototype captures in a staged work scenario. Calm Workday adds illustrative interface sequences. Some waiting periods are shortened; music is an editorial soundtrack.</p>
-          <p>Calm Workday music: <cite>Cloud</cite> — original music by clas233; lofi and jazz hiphop adaptations created with Suno and used with permission. Calm Agent music and shared sound effects:</p>
+          <p><cite>Making a Deck</cite> by Dian Jin simulates a PowerPoint session with Orvlet. The interface and timing are staged. <cite>Calm Agent</cite> uses prototype captures. <cite>Calm Workday</cite> includes illustrative sequences.</p>
+          <p>Music for <cite>Making a Deck</cite> and <cite>Calm Workday</cite>: <cite>Cloud</cite> — original music by clas233; lofi and jazz hiphop adaptations created with Suno and used with permission. Calm Agent music and shared sound effects:</p>
           <ul class="credits">
             <li><a href="https://freesound.org/people/CrushedLoops/sounds/690682/">Full Chill Lofi Beat.wav</a> — CrushedLoops</li>
             <li><a href="https://freesound.org/people/Doctor_Dreamchip/sounds/460358/">Circuit Synthwave Alt</a> — Doctor_Dreamchip</li>
@@ -63,12 +65,13 @@
   </div>
   <script>
     const films = {
+      deck: {title:'Making a Deck',duration:'2:02',file:'orvlet-calm-deck-v10.mp4',poster:'orvlet-calm-deck-v10.jpg'},
       'calm-agent': {title:'Calm Agent',duration:'1:18',file:'orvlet-calm-agent.mp4',poster:'poster.jpg'},
       workday: {title:'Calm Workday',duration:'1:21',file:'calm-workday.mp4',poster:'calm-workday.jpg'},
     };
     const player = document.getElementById('film');
     function selectFilm(id) {
-      if (!Object.hasOwn(films,id)) id = 'calm-agent';
+      if (!Object.hasOwn(films,id)) id = 'deck';
       const film = films[id];
       player.pause();
       player.poster = 'media/' + film.poster;
@@ -79,10 +82,12 @@
       document.querySelectorAll('[data-film]').forEach(button => button.setAttribute('aria-pressed',String(button.dataset.film === id)));
     }
     document.querySelectorAll('[data-film]').forEach(button => button.addEventListener('click',() => {
+      if (button.getAttribute('aria-pressed') === 'true') return;
       selectFilm(button.dataset.film);
       history.replaceState(null,'','#' + button.dataset.film);
     }));
-    addEventListener('hashchange',() => selectFilm(location.hash.slice(1) || 'calm-agent'));
+    addEventListener('hashchange',() => selectFilm(location.hash.slice(1) || 'deck'));
+    document.querySelector('.films').hidden = false;
     if(location.hash) selectFilm(location.hash.slice(1));
   </script>
 </body>
