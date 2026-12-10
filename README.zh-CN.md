@@ -1,38 +1,67 @@
-# Orvlet
+![Ferrila 菲莉拉，桌上放着一杯热茶，正在用笔记本电脑工作](docs/brand/ferrila-banner.png)
 
-安静待在桌面边缘的小助手。
+<h1 align="center"><sub>ChatGPT → Codex → Grok&nbsp;Bot →</sub> <strong>Calm&nbsp;Agent</strong></h1>
 
-大多数工具都在抢你的注意力，Orvlet 想帮你守住它。
+<p align="center">一种全新的人与 Agent 交互范式。</p>
 
-辅助任务放在屏幕边缘的小卡片里，在后台安静运行。你只在需要的时候才跟它交互。交互围绕人的间歇性注意力设计，对应三种按需模式：
+<p align="center">macOS · <a href="https://github.com/CLaSLoVe/Orvlet/releases/download/v1.13.0/Ferrila-WebKit-1.13.0-macOS-20261210-140614.zip">下载 Mac 版</a> · <a href="https://claslove.github.io/Orvlet/">观看演示 · 2:05</a> · <a href="#开始使用">开始使用</a> · <a href="README.md">English</a></p>
 
-- **Delegate（委派）** — 交给它。“倒计时 25 分钟。”“360 港币，四个人平摊。”
-- **Adjust（微调）** — 直接在卡片上改。暂停音乐、改分账人数、改总额。
-- **Check（查看）** — 想看的时候瞄一眼。卡片一直在，但不会主动打断你。
+**做个浮在幻灯片旁边的小工具，把 LaTeX 公式转成 SVG。**
 
-[下载 Apple 芯片版](https://github.com/CLaSLoVe/Orvlet/releases/latest/download/Orvlet-macOS-arm64.zip) · [看 78 秒演示](https://claslove.github.io/Orvlet/) · [English](README.md)
+<p align="center">
+  <img src="docs/assets/ferrila-create.gif" width="600" alt="输入一句话，Ferrila 在幻灯片旁生成公式转换器">
+</p>
 
-![桌面上的音乐卡片、倒计时和可调整人数的分账单](docs/assets/generative-ui.zh-CN.png)
+**把它改得好看一点。**<br>
+把改好的转换器拖到幻灯片旁边。换个公式，点一下，就能复制下一张图。
 
-## 能做什么
+<p align="center">
+  <img src="docs/assets/ferrila-refine.gif" width="600" alt="转换器换上更大的输入框和新的预览区。用同一张卡转换两条公式，放进幻灯片并排比较。">
+</p>
 
-- **倒计时** — 设好时间，随时瞄一眼还剩多久。
-- **音乐** — 让它放，然后随时微调（暂停/切换）或查看。
-- **分账** — 委派计算，再在生成的卡片上直接微调数字。
-- **接着上次的事** — Orvlet 会持续更新任务表征，也记得网站哪些地方需要登录，方便你以后接着做，不用从头来。
+**帮我找出这句话引用的是哪篇论文。**<br>
+你接着做幻灯片，Ferrila 在后台查出处。
 
-## 首次使用
+<p align="center">
+  <img src="docs/assets/ferrila-source.gif" width="600" alt="选中幻灯片上的一句话，Ferrila 找到论文并给出引用和原文链接">
+</p>
 
-需要配备 Apple 芯片的 Mac，运行 macOS 14 或更新版本。解压后，把 **Orvlet** 拖进「应用程序」。
+*动图节选自模拟桌面演示，已缩短操作时间。*
 
-1. **先配置模型。** 打开 Orvlet，在 **Settings → Models** 选择 **GPT**，填入你的 OpenAI API Key。我们测试使用的主模型是 `gpt-6.2-sol`。
-2. 选好模型，点击 **Save changes** 保存。[其他模型的配置方法](docs/model-connections.md)
-3. 按 **⌥ 空格**，试试「倒计时 25 分钟」或「看看苹果的股价」。
+## 为什么叫 Calm Agent？
 
-## 记忆与隐私
+有些任务只需偶尔看一眼，有些想法得亲手试过才清楚。哪些事交给 Agent，哪些事自己来，你可以边做边定。
 
-任务记录和网站访问经验保存在你的 Mac 上，方便卡片接着上次的状态继续。整理长对话时，Orvlet 可能会把较早的非敏感片段发给你配置的模型。你可以随时在 **设置 → 数据 → 查看记忆** 里查看或删除记忆。
+## 开始使用
 
-此版本采用本地签名，尚未经过 Apple 公证。[首次打开说明](https://support.apple.com/zh-cn/102445)
+<details>
+<summary>在 Mac 上设置 Ferrila</summary>
 
-[隐私说明](PRIVACY.md) · [从源码构建](CONTRIBUTING.md)
+Ferrila 的 WebKit 版需要 macOS 14 或更高版本。拿到安装包后，解压并将 `Ferrila-WebKit.app` 拖进「应用程序」。
+
+1. 在 Ferrila 的 **Settings → Models** 里填入 OpenAI API 密钥。如果看不到密钥框，按住 <kbd>⌥</kbd> 选择 **GPT**。其他服务商选 **Custom**。
+2. 点击 **Test connection**，连接成功后点击 **Save changes**。
+3. 按 <kbd>⌥</kbd> + <kbd>空格</kbd>，输入上面制作公式卡的请求并按回车。卡片做好后，粘贴 `E = mc^2` 试试。
+
+</details>
+
+<details>
+<summary>数据与费用</summary>
+
+Ferrila 把卡片和对话保存在这台 Mac 上。处理请求时，它会把相关内容发给你配置的模型服务。API 密钥以明文保存在仅当前用户可读写的本地文件中。
+
+即使没有按下回车，后台预判、排序和记忆整理也可能产生 API 费用。详情见[隐私说明](PRIVACY.md)和[模型设置](docs/model-connections.md)。
+
+</details>
+
+<details>
+<summary>从源码构建 WebKit 版</summary>
+
+安装 Xcode 和 Python 3，在仓库根目录运行以下命令。构建脚本会在本机签名，生成的应用未经 Apple 公证。
+
+```sh
+./scripts/build.sh Release
+open dist/Ferrila-WebKit.app
+```
+
+</details>

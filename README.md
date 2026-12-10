@@ -1,38 +1,69 @@
-# Orvlet
+![Ferrila working at a laptop with a cup of tea](docs/brand/ferrila-banner.png)
 
-A quiet helper at the edge of your Mac desktop.
+<h1 align="center"><sub>ChatGPT → Codex → Grok&nbsp;Bot →</sub> <strong>Calm&nbsp;Agent</strong></h1>
 
-Most tools compete for your attention. Orvlet helps you keep it for the work in front of you.
+<p align="center">A new paradigm for human–agent interaction.</p>
 
-Small cards keep side tasks running in the background. Come back when you want to do one of three things:
+<p align="center">macOS · <a href="https://github.com/CLaSLoVe/Orvlet/releases/download/v1.13.0/Ferrila-WebKit-1.13.0-macOS-20261210-140614.zip">Download for Mac</a> · <a href="https://claslove.github.io/Orvlet/">Watch the demo · 2:05</a> · <a href="#get-started">Get started</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-- **Delegate** — “Set a timer for 25 minutes.” “Split HK$360 between four people.”
-- **Adjust** — Pause the music, change the bill total, or add another person right on the card.
-- **Check** — Glance over to see what’s playing or how much time is left.
+**Make me a floating tool that turns LaTeX into SVG.**
 
-[Download for Apple silicon](https://github.com/CLaSLoVe/Orvlet/releases/latest/download/Orvlet-macOS-arm64.zip) · [Watch the 78-second demo](https://claslove.github.io/Orvlet/) · [简体中文](README.zh-CN.md)
+<p align="center">
+  <img src="docs/assets/ferrila-create.gif" width="600" alt="Ferrila builds a formula converter beside a PowerPoint slide">
+</p>
 
-![Music and timer cards beside a shared bill with an editable headcount](docs/assets/generative-ui.png)
+**Make it prettier.**<br>
+Drag the updated tool beside your slides. Paste an equation, copy the image, repeat.
 
-## What you can do
+<p align="center">
+  <img src="docs/assets/ferrila-refine.gif" width="600" alt="The converter gets a larger editor and a new preview. The user converts two equations and places them side by side.">
+</p>
 
-- **Timers** — Set a timer and glance over to see how much time is left.
-- **Music** — Ask for music, then pause, skip, or check the current track.
-- **Shared bills** — Ask Orvlet to split a bill, then edit the numbers on the card.
-- **Pick up where you left off** — Orvlet remembers earlier decisions in a task and which parts of a website have asked you to sign in.
+**Find the paper behind this claim.**<br>
+Keep working on your slides while Ferrila looks up the citation.
 
-## First-time setup
+<p align="center">
+  <img src="docs/assets/ferrila-source.gif" width="600" alt="A sentence is selected on a slide. Ferrila finds the paper and its source link.">
+</p>
 
-Use an Apple silicon Mac running macOS 14 or later. Unzip the download and drag **Orvlet** to **Applications**.
+*Clips from a simulated desktop session. Timing is condensed.*
 
-1. **Configure a model before you start.** Open Orvlet, go to **Settings → Models**, select **GPT**, and enter your OpenAI API key. We tested with `gpt-6.2-sol` as the main model.
-2. Select your model and click **Save changes**. [Setup for other models](docs/model-connections.md)
-3. Press **⌥ Space** and try “Set a timer for 25 minutes” or “Check Apple’s stock price.”
+## Why Calm Agent?
 
-## Memory and privacy
+Your attention is intermittent. Your intentions evolve. You can change how you and the agent share the work as you go.
 
-Orvlet saves task history and website access notes on your Mac. To summarize a long conversation, it may send older, non-sensitive excerpts to the model you configured. View or delete saved memories in **Settings → Data → Review memory**.
+## Get started
 
-This release is locally signed and has not been notarized by Apple. [First-open help](https://support.apple.com/en-us/102445)
+<details>
+<summary>Set up Ferrila on your Mac</summary>
 
-[Privacy](PRIVACY.md) · [Build from source](CONTRIBUTING.md)
+The WebKit edition requires macOS 14 or later. Unzip the package and drag `Ferrila-WebKit.app` into Applications.
+
+1. Open **Settings → Models** in Ferrila and enter your OpenAI API key. If the key field is missing, hold <kbd>⌥</kbd> and select **GPT**. Choose **Custom** for other providers.
+2. Click **Test connection**. Once it succeeds, click **Save changes**.
+3. Press <kbd>⌥</kbd> + <kbd>Space</kbd>. Enter the request for the equation card above and press Return. When the card is ready, paste `E = mc^2` to try it.
+
+</details>
+
+<details>
+<summary>Data and costs</summary>
+
+Ferrila stores cards and conversations on your Mac. It sends relevant context to your configured model provider when handling a request. It stores API keys in a local plaintext file that only your user account can read or write.
+
+Background predictions, ranking and memory summaries can incur API charges even when you don't press Return. See [Privacy](PRIVACY.md) and [Model settings](docs/model-connections.md).
+
+</details>
+
+<details>
+<summary>Build the WebKit edition from source</summary>
+
+The build machine needs Xcode and Python 3. The first build downloads [standalone CPython](https://github.com/astral-sh/python-build-standalone/releases/tag/20261208) and checks the archive hashes in `scripts/bundle_python.py`. Release packages both Mac architectures. End users can run project code with the bundled interpreter or macOS JavaScriptCore. The script signs the app locally. Apple has not notarized this build.
+
+```sh
+python3 scripts/app_backup.py dist/Ferrila-WebKit.app  # if a release already exists
+./scripts/build.sh Release
+codesign --verify --deep --strict --all-architectures dist/Ferrila-WebKit.app
+open dist/Ferrila-WebKit.app
+```
+
+</details>
